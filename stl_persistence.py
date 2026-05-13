@@ -1,0 +1,1102 @@
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+import json
+from pathlib import Path
+from queue import Empty, Queue
+import threading
+import time
+from typing import Any, Iterable, Iterator, Optional, Protocol, Sequence
+
+try:
+    import psycopg
+except ImportError:  # pragma: no cover - optional dependency
+    psycopg = None
+
+
+SCHEMA_PATH = Path(__file__).with_name("sql").joinpath("stl_monitor_postgres.sql")
+
+
+@dataclass(frozen=True)
+class SampleStreamRecord:
+    stream_id: str
+    metadata: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class EvaluationRunRecord:
+    run_id: str
+    stream_id: str
+    threshold_m: float
+    window_steps: int
+    history_limit: int
+    rules_path: Optional[str]
+    ruleset_hash: str
+    ruleset_yaml: str
+    source_run_id: Optional[str] = None
+    metadata: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class PersistedSample:
+    stream_id: str
+    sample_index: int
+    timestamp_ns: int
+    origin: tuple[float, float, float]
+    drone1: tuple[float, float, float]
+    drone2: tuple[float, float, float]
+
+
+@dataclass(frozen=True)
+class PersistedRuleBelief:
+    run_id: str
+    sample_index: int
+    timestamp_ns: int
+    name: str
+    label: str
+    threshold: float
+    op: str
+    temporal_op: str
+    interval: tuple[int, int]
+    current_value: float
+    instant_robustness: float
+    window_robustness: float
+    ok_now: bool
+    ok_window: bool
+
+
+@dataclass(frozen=True)
+class PersistedGroupBelief:
+    run_id: str
+    sample_index: int
+    timestamp_ns: int
+    name: str
+    rule_count: int
+    window_robustness: float
+    ok_now: bool
+    ok_window: bool
+
+
+class MonitorPersistenceBackend(Protocol):
+    def ensure_schema(self) -> None:
+        ...
+
+    def upsert_stream(self, stream: SampleStreamRecord) -> None:
+        ...
+
+    def upsert_run(self, run: EvaluationRunRecord) -> None:
+        ...
+
+    def write_batch(
+        self,
+        samples: Sequence[PersistedSample],
+        rule_beliefs: Sequence[PersistedRuleBelief],
+        group_beliefs: Sequence[PersistedGroupBelief],
+    ) -> None:
+        ...
+
+    def get_latest_belief(
+        self,
+        run_id: str,
+        name: str,
+    ) -> Optional[PersistedRuleBelief | PersistedGroupBelief]:
+        ...
+
+    def get_belief_at(
+        self,
+        run_id: str,
+        name: str,
+        *,
+        timestamp_ns: Optional[int] = None,
+        sample_index: Optional[int] = None,
+    ) -> Optional[PersistedRuleBelief | PersistedGroupBelief]:
+        ...
+
+    def get_belief_series(
+        self,
+        run_id: str,
+        name: str,
+        *,
+        start_time_ns: Optional[int] = None,
+        end_time_ns: Optional[int] = None,
+        start_sample_index: Optional[int] = None,
+        end_sample_index: Optional[int] = None,
+    ) -> tuple[PersistedRuleBelief | PersistedGroupBelief, ...]:
+        ...
+
+    def get_sample_at(
+        self,
+        stream_id: str,
+        *,
+        timestamp_ns: Optional[int] = None,
+        sample_index: Optional[int] = None,
+    ) -> Optional[PersistedSample]:
+        ...
+
+    def get_sample_series(
+        self,
+        stream_id: str,
+        *,
+        start_time_ns: Optional[int] = None,
+        end_time_ns: Optional[int] = None,
+        start_sample_index: Optional[int] = None,
+        end_sample_index: Optional[int] = None,
+    ) -> tuple[PersistedSample, ...]:
+        ...
+
+    def iter_samples(
+        self,
+        stream_id: str,
+        *,
+        start_time_ns: Optional[int] = None,
+        end_time_ns: Optional[int] = None,
+        start_sample_index: Optional[int] = None,
+        end_sample_index: Optional[int] = None,
+        batch_size: int = 1000,
+    ) -> Iterable[PersistedSample]:
+        ...
+
+
+class MonitorPersistence(Protocol):
+    def register_stream(self, stream: SampleStreamRecord) -> None:
+        ...
+
+    def register_run(self, run: EvaluationRunRecord) -> None:
+        ...
+
+    def record_sample(self, sample: PersistedSample) -> None:
+        ...
+
+    def record_evaluations(
+        self,
+        rule_beliefs: Sequence[PersistedRuleBelief],
+        group_beliefs: Sequence[PersistedGroupBelief],
+    ) -> None:
+        ...
+
+    def get_latest_belief(
+        self,
+        run_id: str,
+        name: str,
+    ) -> Optional[PersistedRuleBelief | PersistedGroupBelief]:
+        ...
+
+    def get_belief_at(
+        self,
+        run_id: str,
+        name: str,
+        *,
+        timestamp_ns: Optional[int] = None,
+        sample_index: Optional[int] = None,
+    ) -> Optional[PersistedRuleBelief | PersistedGroupBelief]:
+        ...
+
+    def get_belief_series(
+        self,
+        run_id: str,
+        name: str,
+        *,
+        start_time_ns: Optional[int] = None,
+        end_time_ns: Optional[int] = None,
+        start_sample_index: Optional[int] = None,
+        end_sample_index: Optional[int] = None,
+    ) -> tuple[PersistedRuleBelief | PersistedGroupBelief, ...]:
+        ...
+
+    def get_sample_at(
+        self,
+        stream_id: str,
+        *,
+        timestamp_ns: Optional[int] = None,
+        sample_index: Optional[int] = None,
+    ) -> Optional[PersistedSample]:
+        ...
+
+    def get_sample_series(
+        self,
+        stream_id: str,
+        *,
+        start_time_ns: Optional[int] = None,
+        end_time_ns: Optional[int] = None,
+        start_sample_index: Optional[int] = None,
+        end_sample_index: Optional[int] = None,
+    ) -> tuple[PersistedSample, ...]:
+        ...
+
+    def iter_samples(
+        self,
+        stream_id: str,
+        *,
+        start_time_ns: Optional[int] = None,
+        end_time_ns: Optional[int] = None,
+        start_sample_index: Optional[int] = None,
+        end_sample_index: Optional[int] = None,
+        batch_size: int = 1000,
+    ) -> Iterable[PersistedSample]:
+        ...
+
+    def flush(self) -> None:
+        ...
+
+    def close(self) -> None:
+        ...
+
+
+@dataclass(frozen=True)
+class _FlushRequest:
+    done: threading.Event
+
+
+@dataclass(frozen=True)
+class _CloseRequest:
+    done: threading.Event
+
+
+class AsyncMonitorPersistence:
+    def __init__(
+        self,
+        backend: MonitorPersistenceBackend,
+        *,
+        batch_size: int = 256,
+        flush_interval_sec: float = 0.1,
+    ):
+        if batch_size <= 0:
+            raise ValueError("batch_size must be greater than 0")
+        if flush_interval_sec <= 0.0:
+            raise ValueError("flush_interval_sec must be greater than 0.0")
+
+        self.backend = backend
+        self.batch_size = batch_size
+        self.flush_interval_sec = flush_interval_sec
+
+        self._queue: Queue[
+            PersistedSample
+            | PersistedRuleBelief
+            | PersistedGroupBelief
+            | _FlushRequest
+            | _CloseRequest
+        ] = Queue()
+        self._worker_error: Optional[BaseException] = None
+        self._worker_error_lock = threading.Lock()
+        self._closed = False
+        self._worker = threading.Thread(
+            target=self._run,
+            name="stl-persistence-writer",
+            daemon=True,
+        )
+        self._worker.start()
+
+    @classmethod
+    def from_postgres(
+        cls,
+        dsn: str,
+        *,
+        schema_path: str | Path = SCHEMA_PATH,
+        batch_size: int = 256,
+        flush_interval_sec: float = 0.1,
+    ) -> AsyncMonitorPersistence:
+        backend = PostgresMonitorBackend(dsn=dsn, schema_path=schema_path)
+        return cls(
+            backend,
+            batch_size=batch_size,
+            flush_interval_sec=flush_interval_sec,
+        )
+
+    def register_stream(self, stream: SampleStreamRecord) -> None:
+        self._raise_if_failed()
+        self.backend.upsert_stream(stream)
+
+    def register_run(self, run: EvaluationRunRecord) -> None:
+        self._raise_if_failed()
+        self.backend.upsert_run(run)
+
+    def record_sample(self, sample: PersistedSample) -> None:
+        self._raise_if_failed()
+        self._queue.put(sample)
+
+    def record_evaluations(
+        self,
+        rule_beliefs: Sequence[PersistedRuleBelief],
+        group_beliefs: Sequence[PersistedGroupBelief],
+    ) -> None:
+        self._raise_if_failed()
+        for rule_belief in rule_beliefs:
+            self._queue.put(rule_belief)
+        for group_belief in group_beliefs:
+            self._queue.put(group_belief)
+
+    def get_latest_belief(
+        self,
+        run_id: str,
+        name: str,
+    ) -> Optional[PersistedRuleBelief | PersistedGroupBelief]:
+        self.flush()
+        return self.backend.get_latest_belief(run_id, name)
+
+    def get_belief_at(
+        self,
+        run_id: str,
+        name: str,
+        *,
+        timestamp_ns: Optional[int] = None,
+        sample_index: Optional[int] = None,
+    ) -> Optional[PersistedRuleBelief | PersistedGroupBelief]:
+        self.flush()
+        return self.backend.get_belief_at(
+            run_id,
+            name,
+            timestamp_ns=timestamp_ns,
+            sample_index=sample_index,
+        )
+
+    def get_belief_series(
+        self,
+        run_id: str,
+        name: str,
+        *,
+        start_time_ns: Optional[int] = None,
+        end_time_ns: Optional[int] = None,
+        start_sample_index: Optional[int] = None,
+        end_sample_index: Optional[int] = None,
+    ) -> tuple[PersistedRuleBelief | PersistedGroupBelief, ...]:
+        self.flush()
+        return self.backend.get_belief_series(
+            run_id,
+            name,
+            start_time_ns=start_time_ns,
+            end_time_ns=end_time_ns,
+            start_sample_index=start_sample_index,
+            end_sample_index=end_sample_index,
+        )
+
+    def get_sample_at(
+        self,
+        stream_id: str,
+        *,
+        timestamp_ns: Optional[int] = None,
+        sample_index: Optional[int] = None,
+    ) -> Optional[PersistedSample]:
+        self.flush()
+        return self.backend.get_sample_at(
+            stream_id,
+            timestamp_ns=timestamp_ns,
+            sample_index=sample_index,
+        )
+
+    def get_sample_series(
+        self,
+        stream_id: str,
+        *,
+        start_time_ns: Optional[int] = None,
+        end_time_ns: Optional[int] = None,
+        start_sample_index: Optional[int] = None,
+        end_sample_index: Optional[int] = None,
+    ) -> tuple[PersistedSample, ...]:
+        self.flush()
+        return self.backend.get_sample_series(
+            stream_id,
+            start_time_ns=start_time_ns,
+            end_time_ns=end_time_ns,
+            start_sample_index=start_sample_index,
+            end_sample_index=end_sample_index,
+        )
+
+    def iter_samples(
+        self,
+        stream_id: str,
+        *,
+        start_time_ns: Optional[int] = None,
+        end_time_ns: Optional[int] = None,
+        start_sample_index: Optional[int] = None,
+        end_sample_index: Optional[int] = None,
+        batch_size: int = 1000,
+    ) -> Iterable[PersistedSample]:
+        self.flush()
+        return self.backend.iter_samples(
+            stream_id,
+            start_time_ns=start_time_ns,
+            end_time_ns=end_time_ns,
+            start_sample_index=start_sample_index,
+            end_sample_index=end_sample_index,
+            batch_size=batch_size,
+        )
+
+    def flush(self) -> None:
+        if self._closed:
+            self._raise_if_failed()
+            return
+        done = threading.Event()
+        self._queue.put(_FlushRequest(done=done))
+        while not done.wait(timeout=0.1):
+            self._raise_if_failed()
+            if not self._worker.is_alive():
+                break
+        self._raise_if_failed()
+
+    def close(self) -> None:
+        if self._closed:
+            self._raise_if_failed()
+            return
+        done = threading.Event()
+        self._queue.put(_CloseRequest(done=done))
+        while not done.wait(timeout=0.1):
+            self._raise_if_failed()
+            if not self._worker.is_alive():
+                break
+        self._worker.join(timeout=1.0)
+        self._closed = True
+        self._raise_if_failed()
+
+    def _raise_if_failed(self) -> None:
+        with self._worker_error_lock:
+            if self._worker_error is not None:
+                raise RuntimeError("Persistence worker failed") from self._worker_error
+
+    def _set_worker_error(self, exc: BaseException) -> None:
+        with self._worker_error_lock:
+            if self._worker_error is None:
+                self._worker_error = exc
+
+    def _run(self) -> None:
+        samples: list[PersistedSample] = []
+        rule_beliefs: list[PersistedRuleBelief] = []
+        group_beliefs: list[PersistedGroupBelief] = []
+        try:
+            next_flush_at = time.monotonic() + self.flush_interval_sec
+            while True:
+                timeout = max(0.0, next_flush_at - time.monotonic())
+                try:
+                    message = self._queue.get(timeout=timeout)
+                except Empty:
+                    self._flush_batches(samples, rule_beliefs, group_beliefs)
+                    next_flush_at = time.monotonic() + self.flush_interval_sec
+                    continue
+
+                if isinstance(message, PersistedSample):
+                    samples.append(message)
+                elif isinstance(message, PersistedRuleBelief):
+                    rule_beliefs.append(message)
+                elif isinstance(message, PersistedGroupBelief):
+                    group_beliefs.append(message)
+                elif isinstance(message, _FlushRequest):
+                    try:
+                        self._flush_batches(samples, rule_beliefs, group_beliefs)
+                    finally:
+                        message.done.set()
+                    next_flush_at = time.monotonic() + self.flush_interval_sec
+                    continue
+                elif isinstance(message, _CloseRequest):
+                    try:
+                        self._flush_batches(samples, rule_beliefs, group_beliefs)
+                    finally:
+                        message.done.set()
+                    return
+
+                if len(samples) + len(rule_beliefs) + len(group_beliefs) >= self.batch_size:
+                    self._flush_batches(samples, rule_beliefs, group_beliefs)
+                    next_flush_at = time.monotonic() + self.flush_interval_sec
+        except BaseException as exc:  # pragma: no cover - hard to trigger deterministically
+            self._set_worker_error(exc)
+
+    def _flush_batches(
+        self,
+        samples: list[PersistedSample],
+        rule_beliefs: list[PersistedRuleBelief],
+        group_beliefs: list[PersistedGroupBelief],
+    ) -> None:
+        if not samples and not rule_beliefs and not group_beliefs:
+            return
+        self.backend.write_batch(samples, rule_beliefs, group_beliefs)
+        samples.clear()
+        rule_beliefs.clear()
+        group_beliefs.clear()
+
+
+class PostgresMonitorBackend:
+    def __init__(
+        self,
+        *,
+        dsn: str,
+        schema_path: str | Path = SCHEMA_PATH,
+    ):
+        if psycopg is None:
+            raise ImportError(
+                "psycopg is required for Postgres persistence. "
+                "Install `psycopg[binary]` in the active environment."
+            )
+        self.dsn = dsn
+        self.schema_path = Path(schema_path)
+        self.ensure_schema()
+
+    def ensure_schema(self) -> None:
+        schema_sql = self.schema_path.read_text(encoding="utf-8")
+        with self._connect() as conn:
+            with conn.cursor() as cursor:
+                cursor.execute(schema_sql)
+            conn.commit()
+
+    def upsert_stream(self, stream: SampleStreamRecord) -> None:
+        with self._connect() as conn:
+            with conn.cursor() as cursor:
+                cursor.execute(
+                    """
+                    insert into sample_streams (stream_id, metadata)
+                    values (%s, %s::jsonb)
+                    on conflict (stream_id) do update
+                    set metadata = excluded.metadata
+                    """,
+                    (stream.stream_id, json.dumps(stream.metadata)),
+                )
+            conn.commit()
+
+    def upsert_run(self, run: EvaluationRunRecord) -> None:
+        with self._connect() as conn:
+            with conn.cursor() as cursor:
+                cursor.execute(
+                    """
+                    insert into evaluation_runs (
+                        run_id,
+                        stream_id,
+                        threshold_m,
+                        window_steps,
+                        history_limit,
+                        rules_path,
+                        ruleset_hash,
+                        ruleset_yaml,
+                        source_run_id,
+                        metadata
+                    )
+                    values (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb)
+                    on conflict (run_id) do update
+                    set stream_id = excluded.stream_id,
+                        threshold_m = excluded.threshold_m,
+                        window_steps = excluded.window_steps,
+                        history_limit = excluded.history_limit,
+                        rules_path = excluded.rules_path,
+                        ruleset_hash = excluded.ruleset_hash,
+                        ruleset_yaml = excluded.ruleset_yaml,
+                        source_run_id = excluded.source_run_id,
+                        metadata = excluded.metadata
+                    """,
+                    (
+                        run.run_id,
+                        run.stream_id,
+                        run.threshold_m,
+                        run.window_steps,
+                        run.history_limit,
+                        run.rules_path,
+                        run.ruleset_hash,
+                        run.ruleset_yaml,
+                        run.source_run_id,
+                        json.dumps(run.metadata),
+                    ),
+                )
+            conn.commit()
+
+    def write_batch(
+        self,
+        samples: Sequence[PersistedSample],
+        rule_beliefs: Sequence[PersistedRuleBelief],
+        group_beliefs: Sequence[PersistedGroupBelief],
+    ) -> None:
+        with self._connect() as conn:
+            with conn.cursor() as cursor:
+                if samples:
+                    cursor.executemany(
+                        """
+                        insert into monitor_samples (
+                            stream_id,
+                            sample_index,
+                            timestamp_ns,
+                            origin_x,
+                            origin_y,
+                            origin_z,
+                            drone1_x,
+                            drone1_y,
+                            drone1_z,
+                            drone2_x,
+                            drone2_y,
+                            drone2_z
+                        )
+                        values (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                        on conflict (stream_id, sample_index) do update
+                        set timestamp_ns = excluded.timestamp_ns,
+                            origin_x = excluded.origin_x,
+                            origin_y = excluded.origin_y,
+                            origin_z = excluded.origin_z,
+                            drone1_x = excluded.drone1_x,
+                            drone1_y = excluded.drone1_y,
+                            drone1_z = excluded.drone1_z,
+                            drone2_x = excluded.drone2_x,
+                            drone2_y = excluded.drone2_y,
+                            drone2_z = excluded.drone2_z
+                        """,
+                        [
+                            (
+                                sample.stream_id,
+                                sample.sample_index,
+                                sample.timestamp_ns,
+                                sample.origin[0],
+                                sample.origin[1],
+                                sample.origin[2],
+                                sample.drone1[0],
+                                sample.drone1[1],
+                                sample.drone1[2],
+                                sample.drone2[0],
+                                sample.drone2[1],
+                                sample.drone2[2],
+                            )
+                            for sample in samples
+                        ],
+                    )
+
+                if rule_beliefs:
+                    cursor.executemany(
+                        """
+                        insert into rule_evaluations (
+                            run_id,
+                            sample_index,
+                            timestamp_ns,
+                            name,
+                            label,
+                            threshold,
+                            op,
+                            temporal_op,
+                            interval_start,
+                            interval_end,
+                            current_value,
+                            instant_robustness,
+                            window_robustness,
+                            ok_now,
+                            ok_window
+                        )
+                        values (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                        on conflict (run_id, sample_index, name) do update
+                        set timestamp_ns = excluded.timestamp_ns,
+                            label = excluded.label,
+                            threshold = excluded.threshold,
+                            op = excluded.op,
+                            temporal_op = excluded.temporal_op,
+                            interval_start = excluded.interval_start,
+                            interval_end = excluded.interval_end,
+                            current_value = excluded.current_value,
+                            instant_robustness = excluded.instant_robustness,
+                            window_robustness = excluded.window_robustness,
+                            ok_now = excluded.ok_now,
+                            ok_window = excluded.ok_window
+                        """,
+                        [
+                            (
+                                belief.run_id,
+                                belief.sample_index,
+                                belief.timestamp_ns,
+                                belief.name,
+                                belief.label,
+                                belief.threshold,
+                                belief.op,
+                                belief.temporal_op,
+                                belief.interval[0],
+                                belief.interval[1],
+                                belief.current_value,
+                                belief.instant_robustness,
+                                belief.window_robustness,
+                                belief.ok_now,
+                                belief.ok_window,
+                            )
+                            for belief in rule_beliefs
+                        ],
+                    )
+
+                if group_beliefs:
+                    cursor.executemany(
+                        """
+                        insert into group_evaluations (
+                            run_id,
+                            sample_index,
+                            timestamp_ns,
+                            name,
+                            rule_count,
+                            window_robustness,
+                            ok_now,
+                            ok_window
+                        )
+                        values (%s, %s, %s, %s, %s, %s, %s, %s)
+                        on conflict (run_id, sample_index, name) do update
+                        set timestamp_ns = excluded.timestamp_ns,
+                            rule_count = excluded.rule_count,
+                            window_robustness = excluded.window_robustness,
+                            ok_now = excluded.ok_now,
+                            ok_window = excluded.ok_window
+                        """,
+                        [
+                            (
+                                belief.run_id,
+                                belief.sample_index,
+                                belief.timestamp_ns,
+                                belief.name,
+                                belief.rule_count,
+                                belief.window_robustness,
+                                belief.ok_now,
+                                belief.ok_window,
+                            )
+                            for belief in group_beliefs
+                        ],
+                    )
+            conn.commit()
+
+    def get_latest_belief(
+        self,
+        run_id: str,
+        name: str,
+    ) -> Optional[PersistedRuleBelief | PersistedGroupBelief]:
+        rule_belief = self.get_belief_at(run_id, name, sample_index=2**63 - 1)
+        if rule_belief is not None:
+            return rule_belief
+        return self._fetch_group_belief(
+            run_id,
+            name,
+            where_clause="",
+            params=(),
+            single=True,
+        )
+
+    def get_belief_at(
+        self,
+        run_id: str,
+        name: str,
+        *,
+        timestamp_ns: Optional[int] = None,
+        sample_index: Optional[int] = None,
+    ) -> Optional[PersistedRuleBelief | PersistedGroupBelief]:
+        where_clause, params = self._single_bound_where_clause(
+            timestamp_ns=timestamp_ns,
+            sample_index=sample_index,
+        )
+        rule_belief = self._fetch_rule_belief(
+            run_id,
+            name,
+            where_clause=where_clause,
+            params=params,
+            single=True,
+        )
+        if rule_belief is not None:
+            return rule_belief
+        return self._fetch_group_belief(
+            run_id,
+            name,
+            where_clause=where_clause,
+            params=params,
+            single=True,
+        )
+
+    def get_belief_series(
+        self,
+        run_id: str,
+        name: str,
+        *,
+        start_time_ns: Optional[int] = None,
+        end_time_ns: Optional[int] = None,
+        start_sample_index: Optional[int] = None,
+        end_sample_index: Optional[int] = None,
+    ) -> tuple[PersistedRuleBelief | PersistedGroupBelief, ...]:
+        where_clause, params = self._range_where_clause(
+            start_time_ns=start_time_ns,
+            end_time_ns=end_time_ns,
+            start_sample_index=start_sample_index,
+            end_sample_index=end_sample_index,
+        )
+        rule_beliefs = self._fetch_rule_belief(
+            run_id,
+            name,
+            where_clause=where_clause,
+            params=params,
+            single=False,
+        )
+        if rule_beliefs:
+            return rule_beliefs
+        return self._fetch_group_belief(
+            run_id,
+            name,
+            where_clause=where_clause,
+            params=params,
+            single=False,
+        )
+
+    def get_sample_at(
+        self,
+        stream_id: str,
+        *,
+        timestamp_ns: Optional[int] = None,
+        sample_index: Optional[int] = None,
+    ) -> Optional[PersistedSample]:
+        where_clause, params = self._single_bound_where_clause(
+            timestamp_ns=timestamp_ns,
+            sample_index=sample_index,
+        )
+        query = """
+            select
+                stream_id,
+                sample_index,
+                timestamp_ns,
+                origin_x,
+                origin_y,
+                origin_z,
+                drone1_x,
+                drone1_y,
+                drone1_z,
+                drone2_x,
+                drone2_y,
+                drone2_z
+            from monitor_samples
+            where stream_id = %s
+        """
+        if where_clause:
+            query += f" and {where_clause}"
+        query += " order by sample_index desc limit 1"
+
+        with self._connect() as conn:
+            with conn.cursor() as cursor:
+                cursor.execute(query, (stream_id, *params))
+                row = cursor.fetchone()
+        if row is None:
+            return None
+        return self._sample_from_row(row)
+
+    def get_sample_series(
+        self,
+        stream_id: str,
+        *,
+        start_time_ns: Optional[int] = None,
+        end_time_ns: Optional[int] = None,
+        start_sample_index: Optional[int] = None,
+        end_sample_index: Optional[int] = None,
+    ) -> tuple[PersistedSample, ...]:
+        return tuple(
+            self.iter_samples(
+                stream_id,
+                start_time_ns=start_time_ns,
+                end_time_ns=end_time_ns,
+                start_sample_index=start_sample_index,
+                end_sample_index=end_sample_index,
+            )
+        )
+
+    def iter_samples(
+        self,
+        stream_id: str,
+        *,
+        start_time_ns: Optional[int] = None,
+        end_time_ns: Optional[int] = None,
+        start_sample_index: Optional[int] = None,
+        end_sample_index: Optional[int] = None,
+        batch_size: int = 1000,
+    ) -> Iterator[PersistedSample]:
+        if batch_size <= 0:
+            raise ValueError("batch_size must be greater than 0")
+
+        where_clause, params = self._range_where_clause(
+            start_time_ns=start_time_ns,
+            end_time_ns=end_time_ns,
+            start_sample_index=start_sample_index,
+            end_sample_index=end_sample_index,
+        )
+        query = """
+            select
+                stream_id,
+                sample_index,
+                timestamp_ns,
+                origin_x,
+                origin_y,
+                origin_z,
+                drone1_x,
+                drone1_y,
+                drone1_z,
+                drone2_x,
+                drone2_y,
+                drone2_z
+            from monitor_samples
+            where stream_id = %s
+        """
+        if where_clause:
+            query += f" and {where_clause}"
+        query += " order by sample_index asc"
+
+        conn = self._connect()
+        try:
+            cursor = conn.cursor()
+            cursor.execute(query, (stream_id, *params))
+            while True:
+                rows = cursor.fetchmany(batch_size)
+                if not rows:
+                    break
+                for row in rows:
+                    yield self._sample_from_row(row)
+        finally:
+            conn.close()
+
+    def _fetch_rule_belief(
+        self,
+        run_id: str,
+        name: str,
+        *,
+        where_clause: str,
+        params: Sequence[object],
+        single: bool,
+    ) -> Optional[PersistedRuleBelief] | tuple[PersistedRuleBelief, ...]:
+        query = """
+            select
+                run_id,
+                sample_index,
+                timestamp_ns,
+                name,
+                label,
+                threshold,
+                op,
+                temporal_op,
+                interval_start,
+                interval_end,
+                current_value,
+                instant_robustness,
+                window_robustness,
+                ok_now,
+                ok_window
+            from rule_evaluations
+            where run_id = %s and name = %s
+        """
+        if where_clause:
+            query += f" and {where_clause}"
+        query += " order by sample_index desc" if single else " order by sample_index asc"
+        if single:
+            query += " limit 1"
+
+        with self._connect() as conn:
+            with conn.cursor() as cursor:
+                cursor.execute(query, (run_id, name, *params))
+                if single:
+                    row = cursor.fetchone()
+                    return None if row is None else self._rule_belief_from_row(row)
+                rows = cursor.fetchall()
+        return tuple(self._rule_belief_from_row(row) for row in rows)
+
+    def _fetch_group_belief(
+        self,
+        run_id: str,
+        name: str,
+        *,
+        where_clause: str,
+        params: Sequence[object],
+        single: bool,
+    ) -> Optional[PersistedGroupBelief] | tuple[PersistedGroupBelief, ...]:
+        query = """
+            select
+                run_id,
+                sample_index,
+                timestamp_ns,
+                name,
+                rule_count,
+                window_robustness,
+                ok_now,
+                ok_window
+            from group_evaluations
+            where run_id = %s and name = %s
+        """
+        if where_clause:
+            query += f" and {where_clause}"
+        query += " order by sample_index desc" if single else " order by sample_index asc"
+        if single:
+            query += " limit 1"
+
+        with self._connect() as conn:
+            with conn.cursor() as cursor:
+                cursor.execute(query, (run_id, name, *params))
+                if single:
+                    row = cursor.fetchone()
+                    return None if row is None else self._group_belief_from_row(row)
+                rows = cursor.fetchall()
+        return tuple(self._group_belief_from_row(row) for row in rows)
+
+    @staticmethod
+    def _single_bound_where_clause(
+        *,
+        timestamp_ns: Optional[int],
+        sample_index: Optional[int],
+    ) -> tuple[str, tuple[object, ...]]:
+        clauses = []
+        params: list[object] = []
+        if timestamp_ns is not None:
+            clauses.append("timestamp_ns <= %s")
+            params.append(timestamp_ns)
+        if sample_index is not None:
+            clauses.append("sample_index <= %s")
+            params.append(sample_index)
+        return " and ".join(clauses), tuple(params)
+
+    @staticmethod
+    def _range_where_clause(
+        *,
+        start_time_ns: Optional[int],
+        end_time_ns: Optional[int],
+        start_sample_index: Optional[int],
+        end_sample_index: Optional[int],
+    ) -> tuple[str, tuple[object, ...]]:
+        clauses = []
+        params: list[object] = []
+        if start_time_ns is not None:
+            clauses.append("timestamp_ns >= %s")
+            params.append(start_time_ns)
+        if end_time_ns is not None:
+            clauses.append("timestamp_ns <= %s")
+            params.append(end_time_ns)
+        if start_sample_index is not None:
+            clauses.append("sample_index >= %s")
+            params.append(start_sample_index)
+        if end_sample_index is not None:
+            clauses.append("sample_index <= %s")
+            params.append(end_sample_index)
+        return " and ".join(clauses), tuple(params)
+
+    @staticmethod
+    def _sample_from_row(row: Sequence[object]) -> PersistedSample:
+        return PersistedSample(
+            stream_id=str(row[0]),
+            sample_index=int(row[1]),
+            timestamp_ns=int(row[2]),
+            origin=(float(row[3]), float(row[4]), float(row[5])),
+            drone1=(float(row[6]), float(row[7]), float(row[8])),
+            drone2=(float(row[9]), float(row[10]), float(row[11])),
+        )
+
+    @staticmethod
+    def _rule_belief_from_row(row: Sequence[object]) -> PersistedRuleBelief:
+        return PersistedRuleBelief(
+            run_id=str(row[0]),
+            sample_index=int(row[1]),
+            timestamp_ns=int(row[2]),
+            name=str(row[3]),
+            label=str(row[4]),
+            threshold=float(row[5]),
+            op=str(row[6]),
+            temporal_op=str(row[7]),
+            interval=(int(row[8]), int(row[9])),
+            current_value=float(row[10]),
+            instant_robustness=float(row[11]),
+            window_robustness=float(row[12]),
+            ok_now=bool(row[13]),
+            ok_window=bool(row[14]),
+        )
+
+    @staticmethod
+    def _group_belief_from_row(row: Sequence[object]) -> PersistedGroupBelief:
+        return PersistedGroupBelief(
+            run_id=str(row[0]),
+            sample_index=int(row[1]),
+            timestamp_ns=int(row[2]),
+            name=str(row[3]),
+            rule_count=int(row[4]),
+            window_robustness=float(row[5]),
+            ok_now=bool(row[6]),
+            ok_window=bool(row[7]),
+        )
+
+    def _connect(self):
+        return psycopg.connect(self.dsn)

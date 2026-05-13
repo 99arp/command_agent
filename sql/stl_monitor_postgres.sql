@@ -1,0 +1,81 @@
+create table if not exists sample_streams (
+    stream_id text primary key,
+    created_at timestamptz not null default now(),
+    metadata jsonb not null default '{}'::jsonb
+);
+
+create table if not exists evaluation_runs (
+    run_id text primary key,
+    stream_id text not null references sample_streams (stream_id),
+    created_at timestamptz not null default now(),
+    threshold_m double precision not null,
+    window_steps integer not null,
+    history_limit integer not null,
+    rules_path text,
+    ruleset_hash text not null,
+    ruleset_yaml text not null,
+    source_run_id text references evaluation_runs (run_id),
+    metadata jsonb not null default '{}'::jsonb
+);
+
+create table if not exists monitor_samples (
+    stream_id text not null references sample_streams (stream_id),
+    sample_index bigint not null,
+    timestamp_ns bigint not null,
+    origin_x double precision not null,
+    origin_y double precision not null,
+    origin_z double precision not null,
+    drone1_x double precision not null,
+    drone1_y double precision not null,
+    drone1_z double precision not null,
+    drone2_x double precision not null,
+    drone2_y double precision not null,
+    drone2_z double precision not null,
+    primary key (stream_id, sample_index)
+);
+
+create table if not exists rule_evaluations (
+    run_id text not null references evaluation_runs (run_id),
+    sample_index bigint not null,
+    timestamp_ns bigint not null,
+    name text not null,
+    label text not null,
+    threshold double precision not null,
+    op text not null,
+    temporal_op text not null,
+    interval_start integer not null,
+    interval_end integer not null,
+    current_value double precision not null,
+    instant_robustness double precision not null,
+    window_robustness double precision not null,
+    ok_now boolean not null,
+    ok_window boolean not null,
+    primary key (run_id, sample_index, name)
+);
+
+create table if not exists group_evaluations (
+    run_id text not null references evaluation_runs (run_id),
+    sample_index bigint not null,
+    timestamp_ns bigint not null,
+    name text not null,
+    rule_count integer not null,
+    window_robustness double precision not null,
+    ok_now boolean not null,
+    ok_window boolean not null,
+    primary key (run_id, sample_index, name)
+);
+
+create index if not exists idx_monitor_samples_stream_timestamp
+    on monitor_samples (stream_id, timestamp_ns desc);
+
+create index if not exists idx_rule_evals_run_name_timestamp
+    on rule_evaluations (run_id, name, timestamp_ns desc);
+
+create index if not exists idx_rule_evals_run_name_step
+    on rule_evaluations (run_id, name, sample_index desc);
+
+create index if not exists idx_group_evals_run_name_timestamp
+    on group_evaluations (run_id, name, timestamp_ns desc);
+
+create index if not exists idx_group_evals_run_name_step
+    on group_evaluations (run_id, name, sample_index desc);

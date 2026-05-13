@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>STL Live Graph</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --bg: #f4f7fb;
+      --panel: #ffffff;
+      --ink: #0f172a;
+      --muted: #475569;
+      --line: #cbd5e1;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: Helvetica, Arial, sans-serif;
+      background: radial-gradient(circle at top, #e0f2fe 0%, var(--bg) 52%);
+      color: var(--ink);
+    }
+    main {
+      max-width: 1400px;
+      margin: 0 auto;
+      padding: 24px;
+    }
+    .panel {
+      background: var(--panel);
+      border: 1px solid var(--line);
+      border-radius: 18px;
+      box-shadow: 0 18px 55px rgba(15, 23, 42, 0.08);
+      overflow: hidden;
+    }
+    .header {
+      padding: 16px 20px;
+      border-bottom: 1px solid var(--line);
+      display: flex;
+      justify-content: space-between;
+      gap: 16px;
+      align-items: baseline;
+    }
+    .title {
+      font-size: 1.1rem;
+      font-weight: 700;
+      letter-spacing: 0.01em;
+    }
+    .meta {
+      color: var(--muted);
+      font-size: 0.95rem;
+    }
+    .canvas {
+      padding: 12px;
+      min-height: 70vh;
+      background:
+        linear-gradient(180deg, rgba(255,255,255,0.75), rgba(255,255,255,0.95)),
+        linear-gradient(90deg, rgba(148,163,184,0.07) 1px, transparent 1px),
+        linear-gradient(rgba(148,163,184,0.07) 1px, transparent 1px);
+      background-size: auto, 28px 28px, 28px 28px;
+    }
+    img {
+      width: 100%;
+      height: auto;
+      display: block;
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <section class="panel">
+      <div class="header">
+        <div class="title">STL Semantic Graph</div>
+        <div class="meta" id="updatedAt">waiting for first render</div>
+      </div>
+      <div class="canvas">
+        <img id="graph" src="stl_live.svg" alt="STL semantic graph">
+      </div>
+    </section>
+  </main>
+  <script>
+    const graph = document.getElementById("graph");
+    const updatedAt = document.getElementById("updatedAt");
+    const refreshMs = 1000;
+    const sourceName = 'stl_live.svg';
+
+    function refreshGraph() {
+      const now = new Date();
+      graph.src = `${sourceName}?t=${Date.now()}`;
+      updatedAt.textContent = `auto-refresh ${refreshMs} ms | ${now.toLocaleString()}`;
+    }
+
+    refreshGraph();
+    window.setInterval(refreshGraph, refreshMs);
+  </script>
+</body>
+</html>
