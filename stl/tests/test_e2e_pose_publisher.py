@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import json
 import unittest
 
 import jax.numpy as jnp
 
 from stl.e2e_pose_publisher import (
+    ScenarioController,
     build_arg_parser,
     build_config_from_args,
     build_default_segments,
@@ -137,6 +139,99 @@ class EndToEndPosePublisherTests(unittest.TestCase):
             tuple(segment.height_m for segment in config.segments),
             (0.0, 12.5, 30.0, 12.5, 0.0),
         )
+
+    def test_default_config_enables_human_and_sar_topics(self) -> None:
+        parser = build_arg_parser()
+        config = build_config_from_args(parser.parse_args([]))
+
+        self.assertEqual(config.human_topic, "/human/pose")
+        self.assertEqual(
+            config.sar_detection_topic,
+            "/stlcg_distance_monitor/sar_detections",
+        )
+        self.assertEqual(
+            config.sar_command_topic,
+            "/stlcg_distance_monitor/sar_commands",
+        )
+        self.assertTrue(config.sar_enabled)
+        self.assertEqual(config.sar_initial_detection_segment_index, 1)
+
+    def test_invalid_detection_segment_index_is_rejected(self) -> None:
+        parser = build_arg_parser()
+        args = parser.parse_args(
+            [
+                "--segment",
+                "0:1",
+                "--sar-initial-detection-segment-index",
+                "2",
+            ]
+        )
+
+        with self.assertRaises(ValueError):
+            build_config_from_args(args)
+
+    def test_controller_publishes_detection_and_reacts_to_commands(self) -> None:
+        parser = build_arg_parser()
+        config = build_config_from_args(
+            parser.parse_args(
+                [
+                    "--sample-rate-hz",
+                    "1",
+                    "--segment",
+                    "0:1",
+                    "--segment",
+                    "12:1",
+                    "--segment",
+                    "12:1",
+                    "--segment",
+                    "12:1",
+                    "--sar-candidate-position",
+                    "10,0,0",
+                    "--drone2-offset=-20,0",
+                    "--sar-verify-speed-mps",
+                    "50",
+                    "--sar-human-speed-mps",
+                    "50",
+                    "--human-start",
+                    "0,0,0",
+                ]
+            )
+        )
+        controller = ScenarioController(config)
+
+        first_step = controller.step()
+        self.assertEqual(first_step.frame.detections, ())
+
+        second_step = controller.step()
+        self.assertEqual(len(second_step.frame.detections), 1)
+        self.assertEqual(second_step.frame.detections[0].drone_id, "drone1")
+
+        controller.apply_command_json(
+            json.dumps(
+                {
+                    "actor_id": "drone2",
+                    "action": "verify_candidate",
+                    "position": [10.0, 0.0, 0.0],
+                }
+            )
+        )
+        third_step = controller.step()
+        self.assertEqual(len(third_step.frame.detections), 1)
+        self.assertEqual(third_step.frame.detections[0].drone_id, "drone2")
+        self.assertAlmostEqual(third_step.frame.drone2_position[0], 10.0)
+
+        controller.apply_command_json(
+            json.dumps(
+                {
+                    "actor_id": "human1",
+                    "action": "dispatch_human",
+                    "position": [10.0, 0.0, 0.0],
+                }
+            )
+        )
+        fourth_step = controller.step()
+        self.assertAlmostEqual(fourth_step.frame.human_position[0], 10.0)
+        self.assertEqual(fourth_step.frame.human_position[1], 0.0)
 
 
 if __name__ == "__main__":

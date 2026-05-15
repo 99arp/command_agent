@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import argparse
 from dataclasses import dataclass
+import json
+import math
 from pathlib import Path
 from typing import Sequence
 
@@ -21,16 +23,55 @@ class ScenarioConfig:
     origin_topic: str
     drone1_topic: str
     drone2_topic: str
+    human_topic: str
+    sar_detection_topic: str
+    sar_command_topic: str
     origin_position: tuple[float, float, float]
     drone1_offset_xy: tuple[float, float]
     drone2_offset_xy: tuple[float, float]
     drone2_height_offset_m: float
+    human_start_position: tuple[float, float, float]
+    sar_enabled: bool
+    sar_candidate_id: str
+    sar_candidate_label: str
+    sar_candidate_position: tuple[float, float, float]
+    sar_initial_detection_segment_index: int
+    sar_initial_detection_confidence: float
+    sar_verification_detection_confidence: float
+    sar_verify_speed_mps: float
+    sar_human_speed_mps: float
+    sar_position_tolerance_m: float
     repeat: bool
     segments: tuple[ScenarioSegment, ...]
 
     @property
     def publish_period_sec(self) -> float:
         return 1.0 / self.sample_rate_hz
+
+
+@dataclass(frozen=True)
+class DetectionEvent:
+    drone_id: str
+    candidate_id: str
+    confidence: float
+    position: tuple[float, float, float]
+    label: str
+
+
+@dataclass(frozen=True)
+class ScenarioFrame:
+    origin_position: tuple[float, float, float]
+    drone1_position: tuple[float, float, float]
+    drone2_position: tuple[float, float, float]
+    human_position: tuple[float, float, float]
+    detections: tuple[DetectionEvent, ...] = ()
+
+
+@dataclass(frozen=True)
+class ScenarioStepResult:
+    frame: ScenarioFrame
+    completed: bool
+    restarted: bool = False
 
 
 def _parse_vector(text: str, *, expected_size: int) -> tuple[float, ...]:
@@ -71,6 +112,29 @@ def _parse_vector2(text: str) -> tuple[float, float]:
 
 def _parse_vector3(text: str) -> tuple[float, float, float]:
     return tuple(_parse_vector(text, expected_size=3))  # type: ignore[return-value]
+
+
+def _move_towards(
+    current: tuple[float, float, float],
+    target: tuple[float, float, float],
+    *,
+    max_distance: float,
+) -> tuple[float, float, float]:
+    if max_distance <= 0.0:
+        return current
+    delta = tuple(target_item - current_item for current_item, target_item in zip(current, target))
+    distance = math.sqrt(sum(component * component for component in delta))
+    if distance <= max_distance or distance == 0.0:
+        return target
+    scale = max_distance / distance
+    return tuple(current_item + component * scale for current_item, component in zip(current, delta))
+
+
+def _distance(
+    lhs: tuple[float, float, float],
+    rhs: tuple[float, float, float],
+) -> float:
+    return math.sqrt(sum((left - right) ** 2 for left, right in zip(lhs, rhs)))
 
 
 def _select_hover_height(lower_bound_m: float, upper_bound_m: float | None) -> float:
@@ -183,8 +247,9 @@ def build_default_segments(
 def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description=(
-            "Publish a configurable PoseStamped scenario for the STL monitor. "
-            "By default the height profile is derived from stl_rules/drone_rules.yaml."
+            "Publish a configurable end-to-end scenario for the STL monitor. "
+            "By default the height profile is derived from stl_rules/drone_rules.yaml, "
+            "and the publisher also simulates the human pose and SAR detections."
         )
     )
     parser.add_argument("--sample-rate-hz", type=float, default=10.0)
@@ -195,10 +260,38 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--origin-topic", default="/origin/pose")
     parser.add_argument("--drone1-topic", default="/Drone_1/pose")
     parser.add_argument("--drone2-topic", default="/Drone_2/pose")
+    parser.add_argument("--human-topic", default="/human/pose")
+    parser.add_argument(
+        "--sar-detection-topic",
+        default="/stlcg_distance_monitor/sar_detections",
+    )
+    parser.add_argument(
+        "--sar-command-topic",
+        default="/stlcg_distance_monitor/sar_commands",
+    )
     parser.add_argument("--origin", type=_parse_vector3, default=(0.0, 0.0, 0.0))
     parser.add_argument("--drone1-offset", type=_parse_vector2, default=None)
     parser.add_argument("--drone2-offset", type=_parse_vector2, default=None)
     parser.add_argument("--drone2-height-offset-m", type=float, default=0.0)
+    parser.add_argument("--human-start", type=_parse_vector3, default=(0.0, 0.0, 0.0))
+    parser.add_argument("--disable-sar", action="store_true")
+    parser.add_argument("--sar-candidate-id", default="target-alpha")
+    parser.add_argument("--sar-candidate-label", default="target")
+    parser.add_argument(
+        "--sar-candidate-position",
+        type=_parse_vector3,
+        default=(60.0, 10.0, 0.0),
+    )
+    parser.add_argument("--sar-initial-detection-segment-index", type=int, default=1)
+    parser.add_argument("--sar-initial-detection-confidence", type=float, default=0.65)
+    parser.add_argument(
+        "--sar-verification-detection-confidence",
+        type=float,
+        default=0.85,
+    )
+    parser.add_argument("--sar-verify-speed-mps", type=float, default=40.0)
+    parser.add_argument("--sar-human-speed-mps", type=float, default=15.0)
+    parser.add_argument("--sar-position-tolerance-m", type=float, default=3.0)
     parser.add_argument("--ground-height-m", type=float, default=0.0)
     parser.add_argument("--hover-height-m", type=float, default=None)
     parser.add_argument("--peak-height-m", type=float, default=None)
@@ -227,6 +320,21 @@ def build_config_from_args(args: argparse.Namespace) -> ScenarioConfig:
         raise ValueError("sample_rate_hz must be greater than 0.0")
     if args.distance_margin_m < 0.0:
         raise ValueError("distance_margin_m must be greater than or equal to 0.0")
+    if args.sar_initial_detection_confidence < 0.0 or args.sar_initial_detection_confidence > 1.0:
+        raise ValueError("sar_initial_detection_confidence must be between 0.0 and 1.0")
+    if (
+        args.sar_verification_detection_confidence < 0.0
+        or args.sar_verification_detection_confidence > 1.0
+    ):
+        raise ValueError(
+            "sar_verification_detection_confidence must be between 0.0 and 1.0"
+        )
+    if args.sar_verify_speed_mps <= 0.0:
+        raise ValueError("sar_verify_speed_mps must be greater than 0.0")
+    if args.sar_human_speed_mps <= 0.0:
+        raise ValueError("sar_human_speed_mps must be greater than 0.0")
+    if args.sar_position_tolerance_m <= 0.0:
+        raise ValueError("sar_position_tolerance_m must be greater than 0.0")
 
     if args.segment:
         segments = tuple(args.segment)
@@ -253,6 +361,13 @@ def build_config_from_args(args: argparse.Namespace) -> ScenarioConfig:
             peak_height_m=args.peak_height_m,
             recovery_height_m=args.recovery_height_m,
         )
+    if (
+        args.sar_initial_detection_segment_index < 0
+        or args.sar_initial_detection_segment_index >= len(segments)
+    ):
+        raise ValueError(
+            "sar_initial_detection_segment_index must refer to an existing segment"
+        )
 
     lateral_distance_m = args.threshold_m + args.distance_margin_m
     drone1_offset_xy = (
@@ -270,13 +385,198 @@ def build_config_from_args(args: argparse.Namespace) -> ScenarioConfig:
         origin_topic=args.origin_topic,
         drone1_topic=args.drone1_topic,
         drone2_topic=args.drone2_topic,
+        human_topic=args.human_topic,
+        sar_detection_topic=args.sar_detection_topic,
+        sar_command_topic=args.sar_command_topic,
         origin_position=args.origin,
         drone1_offset_xy=drone1_offset_xy,
         drone2_offset_xy=drone2_offset_xy,
         drone2_height_offset_m=args.drone2_height_offset_m,
+        human_start_position=args.human_start,
+        sar_enabled=not args.disable_sar,
+        sar_candidate_id=args.sar_candidate_id,
+        sar_candidate_label=args.sar_candidate_label,
+        sar_candidate_position=args.sar_candidate_position,
+        sar_initial_detection_segment_index=args.sar_initial_detection_segment_index,
+        sar_initial_detection_confidence=args.sar_initial_detection_confidence,
+        sar_verification_detection_confidence=args.sar_verification_detection_confidence,
+        sar_verify_speed_mps=args.sar_verify_speed_mps,
+        sar_human_speed_mps=args.sar_human_speed_mps,
+        sar_position_tolerance_m=args.sar_position_tolerance_m,
         repeat=args.repeat,
         segments=segments,
     )
+
+
+class ScenarioController:
+    def __init__(self, config: ScenarioConfig):
+        self.config = config
+        self.segment_index = 0
+        self.segment_step = 0
+        self.segment_sample_counts = tuple(
+            max(1, int(round(segment.duration_sec * config.sample_rate_hz)))
+            for segment in config.segments
+        )
+        self.drone2_target_position: tuple[float, float, float] | None = None
+        self.drone2_xy_position = self._base_drone2_xy()
+        self.human_position = config.human_start_position
+        self.human_target_position: tuple[float, float, float] | None = None
+        self.initial_detection_sent = False
+        self.verification_detection_sent = False
+
+    def current_segment(self) -> ScenarioSegment:
+        return self.config.segments[self.segment_index]
+
+    def current_frame(self) -> ScenarioFrame:
+        segment = self.current_segment()
+        origin_x_m, origin_y_m, origin_z_m = self.config.origin_position
+        drone1_position = (
+            origin_x_m + self.config.drone1_offset_xy[0],
+            origin_y_m + self.config.drone1_offset_xy[1],
+            segment.height_m,
+        )
+        default_drone2_position = (
+            origin_x_m + self.config.drone2_offset_xy[0],
+            origin_y_m + self.config.drone2_offset_xy[1],
+            segment.height_m + self.config.drone2_height_offset_m,
+        )
+        if self.drone2_target_position is not None:
+            target_position = (
+                self.drone2_target_position[0],
+                self.drone2_target_position[1],
+                default_drone2_position[2],
+            )
+            drone2_position = _move_towards(
+                (
+                    self.drone2_xy_position[0],
+                    self.drone2_xy_position[1],
+                    default_drone2_position[2],
+                ),
+                target_position,
+                max_distance=self.config.sar_verify_speed_mps / self.config.sample_rate_hz,
+            )
+            self.drone2_xy_position = (
+                drone2_position[0],
+                drone2_position[1],
+            )
+        else:
+            self.drone2_xy_position = self._base_drone2_xy()
+            drone2_position = (
+                self.drone2_xy_position[0],
+                self.drone2_xy_position[1],
+                default_drone2_position[2],
+            )
+        if self.human_target_position is not None:
+            self.human_position = _move_towards(
+                self.human_position,
+                self.human_target_position,
+                max_distance=self.config.sar_human_speed_mps / self.config.sample_rate_hz,
+            )
+
+        detections: list[DetectionEvent] = []
+        if (
+            self.config.sar_enabled
+            and not self.initial_detection_sent
+            and self.segment_index == self.config.sar_initial_detection_segment_index
+        ):
+            detections.append(
+                DetectionEvent(
+                    drone_id="drone1",
+                    candidate_id=self.config.sar_candidate_id,
+                    confidence=self.config.sar_initial_detection_confidence,
+                    position=self.config.sar_candidate_position,
+                    label=self.config.sar_candidate_label,
+                )
+            )
+            self.initial_detection_sent = True
+        if (
+            self.config.sar_enabled
+            and self.drone2_target_position is not None
+            and not self.verification_detection_sent
+            and _distance(drone2_position, self._candidate_flight_position(default_drone2_position[2]))
+            <= self.config.sar_position_tolerance_m
+        ):
+            detections.append(
+                DetectionEvent(
+                    drone_id="drone2",
+                    candidate_id=self.config.sar_candidate_id,
+                    confidence=self.config.sar_verification_detection_confidence,
+                    position=self.config.sar_candidate_position,
+                    label=self.config.sar_candidate_label,
+                )
+            )
+            self.verification_detection_sent = True
+
+        return ScenarioFrame(
+            origin_position=(origin_x_m, origin_y_m, origin_z_m),
+            drone1_position=drone1_position,
+            drone2_position=drone2_position,
+            human_position=self.human_position,
+            detections=tuple(detections),
+        )
+
+    def step(self) -> ScenarioStepResult:
+        frame = self.current_frame()
+        self.segment_step += 1
+        if self.segment_step < self.segment_sample_counts[self.segment_index]:
+            return ScenarioStepResult(frame=frame, completed=False)
+
+        self.segment_step = 0
+        self.segment_index += 1
+        if self.segment_index < len(self.config.segments):
+            return ScenarioStepResult(frame=frame, completed=False)
+        if self.config.repeat:
+            self._reset_for_repeat()
+            return ScenarioStepResult(frame=frame, completed=False, restarted=True)
+        return ScenarioStepResult(frame=frame, completed=True)
+
+    def apply_command_json(self, payload: str) -> None:
+        if not self.config.sar_enabled:
+            return
+        decoded = json.loads(payload)
+        if not isinstance(decoded, dict):
+            raise ValueError("SAR command payload must decode to a JSON object.")
+        position_value = decoded.get("position")
+        if not isinstance(position_value, (list, tuple)) or len(position_value) != 3:
+            raise ValueError("SAR command payload requires a 3-element `position` array.")
+        position = (
+            float(position_value[0]),
+            float(position_value[1]),
+            float(position_value[2]),
+        )
+        actor_id = str(decoded.get("actor_id", ""))
+        action = str(decoded.get("action", ""))
+        if actor_id == "drone2" and action == "verify_candidate":
+            self.drone2_target_position = position
+        elif action == "dispatch_human":
+            self.human_target_position = position
+
+    def _reset_for_repeat(self) -> None:
+        self.segment_index = 0
+        self.segment_step = 0
+        self.drone2_target_position = None
+        self.drone2_xy_position = self._base_drone2_xy()
+        self.human_position = self.config.human_start_position
+        self.human_target_position = None
+        self.initial_detection_sent = False
+        self.verification_detection_sent = False
+
+    def _candidate_flight_position(
+        self,
+        drone_altitude_m: float,
+    ) -> tuple[float, float, float]:
+        return (
+            self.config.sar_candidate_position[0],
+            self.config.sar_candidate_position[1],
+            drone_altitude_m,
+        )
+
+    def _base_drone2_xy(self) -> tuple[float, float]:
+        origin_x_m, origin_y_m, _ = self.config.origin_position
+        return (
+            origin_x_m + self.config.drone2_offset_xy[0],
+            origin_y_m + self.config.drone2_offset_xy[1],
+        )
 
 
 def _run_ros_publisher(config: ScenarioConfig) -> int:
@@ -284,14 +584,16 @@ def _run_ros_publisher(config: ScenarioConfig) -> int:
         import rclpy
         from geometry_msgs.msg import PoseStamped
         from rclpy.node import Node
+        from std_msgs.msg import String
     except ImportError as exc:  # pragma: no cover - depends on ROS runtime
         raise ImportError(
-            "ROS2 Python dependencies are required to run the PoseStamped publisher."
+            "ROS2 Python dependencies are required to run the scenario publisher."
         ) from exc
 
     class ScenarioPosePublisher(Node):  # pragma: no cover - exercised in ROS
         def __init__(self) -> None:
             super().__init__("stl_e2e_pose_publisher")
+            self.controller = ScenarioController(config)
             self.origin_publisher = self.create_publisher(
                 PoseStamped,
                 config.origin_topic,
@@ -307,18 +609,28 @@ def _run_ros_publisher(config: ScenarioConfig) -> int:
                 config.drone2_topic,
                 10,
             )
-            self.segment_index = 0
-            self.segment_step = 0
-            self.segment_sample_counts = tuple(
-                max(1, int(round(segment.duration_sec * config.sample_rate_hz)))
-                for segment in config.segments
+            self.human_publisher = self.create_publisher(
+                PoseStamped,
+                config.human_topic,
+                10,
+            )
+            self.sar_detection_publisher = self.create_publisher(
+                String,
+                config.sar_detection_topic,
+                10,
+            )
+            self.sar_command_subscription = self.create_subscription(
+                String,
+                config.sar_command_topic,
+                self.command_callback,
+                10,
             )
             self.timer = self.create_timer(
                 config.publish_period_sec,
                 self.publish_current_segment,
             )
             self.get_logger().info(
-                "starting PoseStamped scenario with segments=%s"
+                "starting end-to-end scenario with segments=%s"
                 % [
                     {
                         "height_m": segment.height_m,
@@ -326,6 +638,17 @@ def _run_ros_publisher(config: ScenarioConfig) -> int:
                     }
                     for segment in config.segments
                 ]
+            )
+            self.get_logger().info(
+                "topics origin=%s drone1=%s drone2=%s human=%s sar_detections=%s sar_commands=%s"
+                % (
+                    config.origin_topic,
+                    config.drone1_topic,
+                    config.drone2_topic,
+                    config.human_topic,
+                    config.sar_detection_topic,
+                    config.sar_command_topic,
+                )
             )
             self._log_segment_start()
 
@@ -340,50 +663,66 @@ def _run_ros_publisher(config: ScenarioConfig) -> int:
             return msg
 
         def _log_segment_start(self) -> None:
-            segment = config.segments[self.segment_index]
+            segment = config.segments[self.controller.segment_index]
             self.get_logger().info(
                 "segment %d/%d height=%.2f duration=%.2fs"
                 % (
-                    self.segment_index + 1,
+                    self.controller.segment_index + 1,
                     len(config.segments),
                     segment.height_m,
                     segment.duration_sec,
                 )
             )
 
-        def publish_current_segment(self) -> None:
-            segment = config.segments[self.segment_index]
-            origin_x_m, origin_y_m, origin_z_m = config.origin_position
-            drone1_x_m = origin_x_m + config.drone1_offset_xy[0]
-            drone1_y_m = origin_y_m + config.drone1_offset_xy[1]
-            drone2_x_m = origin_x_m + config.drone2_offset_xy[0]
-            drone2_y_m = origin_y_m + config.drone2_offset_xy[1]
+        def command_callback(self, msg: String) -> None:
+            try:
+                self.controller.apply_command_json(msg.data)
+            except (ValueError, json.JSONDecodeError) as exc:
+                self.get_logger().error(f"invalid SAR command payload: {exc}")
 
+        def publish_current_segment(self) -> None:
+            step_result = self.controller.step()
+            frame = step_result.frame
             self.origin_publisher.publish(
-                self._build_pose(origin_x_m, origin_y_m, origin_z_m)
+                self._build_pose(*frame.origin_position)
             )
             self.drone1_publisher.publish(
-                self._build_pose(drone1_x_m, drone1_y_m, segment.height_m)
+                self._build_pose(*frame.drone1_position)
             )
             self.drone2_publisher.publish(
-                self._build_pose(
-                    drone2_x_m,
-                    drone2_y_m,
-                    segment.height_m + config.drone2_height_offset_m,
-                )
+                self._build_pose(*frame.drone2_position)
             )
+            self.human_publisher.publish(
+                self._build_pose(*frame.human_position)
+            )
+            for detection in frame.detections:
+                message = String()
+                message.data = json.dumps(
+                    {
+                        "drone_id": detection.drone_id,
+                        "candidate_id": detection.candidate_id,
+                        "confidence": detection.confidence,
+                        "position": list(detection.position),
+                        "label": detection.label,
+                    },
+                    sort_keys=True,
+                )
+                self.sar_detection_publisher.publish(message)
+                self.get_logger().info(
+                    "published detection drone=%s candidate=%s confidence=%.2f"
+                    % (
+                        detection.drone_id,
+                        detection.candidate_id,
+                        detection.confidence,
+                    )
+                )
 
-            self.segment_step += 1
-            if self.segment_step < self.segment_sample_counts[self.segment_index]:
+            if not step_result.completed and not step_result.restarted:
+                if self.controller.segment_step == 0:
+                    self._log_segment_start()
                 return
 
-            self.segment_step = 0
-            self.segment_index += 1
-            if self.segment_index < len(config.segments):
-                self._log_segment_start()
-                return
-            if config.repeat:
-                self.segment_index = 0
+            if step_result.restarted:
                 self.get_logger().info("scenario complete; restarting from segment 1")
                 self._log_segment_start()
                 return

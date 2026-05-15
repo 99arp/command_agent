@@ -9,6 +9,7 @@ import jax.numpy as jnp
 from geometry_msgs.msg import PoseStamped
 from opiec.stl_bridge import ProbabilisticPoint
 from rclpy.node import Node
+from std_msgs.msg import String
 from std_srvs.srv import Trigger
 
 from .monitor import (
@@ -25,6 +26,7 @@ from .opiec_integration import (
     build_declaration_specs,
 )
 from .persistence import AsyncMonitorPersistence, PersistedOpiecPoint, PersistedSample
+from .sar_mission import SearchAndRescueMissionCoordinator, SearchDetection
 from .visualizer import STLRuntimeVisualizer
 
 DistanceMonitorFactory = Callable[..., DistanceMonitor]
@@ -69,6 +71,16 @@ class STLCGDistanceMonitor(Node):
         self.declare_parameter("opiec_query_end_sample_index", -1)
         self.declare_parameter("opiec_query_sample_index", -1)
         self.declare_parameter("opiec_query_is_satisfied_filter", "all")
+        self.declare_parameter("sar_enabled", False)
+        self.declare_parameter("sar_human_id", "human1")
+        self.declare_parameter("sar_search_sectors_json", json.dumps([
+            {"name": "west_sector", "min_x": -200.0, "max_x": 0.0, "min_y": -200.0, "max_y": 200.0},
+            {"name": "east_sector", "min_x": 0.0, "max_x": 200.0, "min_y": -200.0, "max_y": 200.0},
+        ]))
+        self.declare_parameter("sar_verification_threshold", 0.6)
+        self.declare_parameter("sar_confirmation_threshold", 0.8)
+        self.declare_parameter("sar_dispatch_radius_m", 5.0)
+        self.declare_parameter("sar_query_candidate_id", "")
 
         self.threshold_m = float(self.get_parameter("threshold_m").value)
         self.window_sec = float(self.get_parameter("window_sec").value)
@@ -98,6 +110,18 @@ class STLCGDistanceMonitor(Node):
         self.opiec_verbose = bool(self.get_parameter("opiec_verbose").value)
         self.opiec_output_root = Path(str(self.get_parameter("opiec_output_root").value))
         self.opiec_package_name = str(self.get_parameter("opiec_package_name").value)
+        self.sar_enabled = bool(self.get_parameter("sar_enabled").value)
+        self.sar_human_id = str(self.get_parameter("sar_human_id").value)
+        self.sar_search_sectors_json = str(self.get_parameter("sar_search_sectors_json").value)
+        self.sar_verification_threshold = float(
+            self.get_parameter("sar_verification_threshold").value
+        )
+        self.sar_confirmation_threshold = float(
+            self.get_parameter("sar_confirmation_threshold").value
+        )
+        self.sar_dispatch_radius_m = float(
+            self.get_parameter("sar_dispatch_radius_m").value
+        )
 
         if self.sample_rate_hz <= 0.0:
             raise ValueError("sample_rate_hz must be greater than 0.0")
@@ -110,9 +134,12 @@ class STLCGDistanceMonitor(Node):
         self.origin: Optional[jnp.ndarray] = None
         self.drone1: Optional[jnp.ndarray] = None
         self.drone2: Optional[jnp.ndarray] = None
+        self.human: Optional[jnp.ndarray] = None
         self._origin_received = False
         self._drone1_received = False
         self._drone2_received = False
+        self._human_received = False
+        self._pending_sar_detections: list[SearchDetection] = []
 
         self.persistence = (
             AsyncMonitorPersistence.from_postgres(
@@ -163,6 +190,18 @@ class STLCGDistanceMonitor(Node):
             if self.opiec_integration is not None
             else None
         )
+        self.sar_mission = (
+            SearchAndRescueMissionCoordinator.from_sectors_json(
+                self.sar_search_sectors_json,
+                drone_ids=("drone1", "drone2"),
+                human_id=self.sar_human_id,
+                verification_threshold=self.sar_verification_threshold,
+                confirmation_threshold=self.sar_confirmation_threshold,
+                dispatch_radius_m=self.sar_dispatch_radius_m,
+            )
+            if self.sar_enabled
+            else None
+        )
         self.visualizer = visualizer
 
         self.origin_subscription = self.create_subscription(
@@ -183,6 +222,20 @@ class STLCGDistanceMonitor(Node):
             self.drone2_callback,
             10,
         )
+        self.human_subscription = self.create_subscription(
+            PoseStamped,
+            "/human/pose",
+            self.human_callback,
+            10,
+        )
+        self.sar_detection_subscription = self.create_subscription(
+            String,
+            "~/sar_detections",
+            self.sar_detection_callback,
+            10,
+        )
+        self.sar_command_publisher = self.create_publisher(String, "~/sar_commands", 10)
+        self.sar_state_publisher = self.create_publisher(String, "~/sar_state", 10)
         self.sample_timer = self.create_timer(self.sample_period_sec, self.sample_and_monitor)
         self.opiec_query_records_service = self.create_service(
             Trigger,
@@ -209,6 +262,16 @@ class STLCGDistanceMonitor(Node):
             "~/opiec_explain_group_failure",
             self._handle_opiec_explain_group_failure_service,
         )
+        self.sar_snapshot_service = self.create_service(
+            Trigger,
+            "~/sar_mission_snapshot",
+            self._handle_sar_snapshot_service,
+        )
+        self.sar_explain_candidate_service = self.create_service(
+            Trigger,
+            "~/sar_explain_candidate",
+            self._handle_sar_explain_candidate_service,
+        )
 
         self.get_logger().info("STLCG++ / STLJAX distance monitor started.")
         self.get_logger().info(f"threshold_m={self.threshold_m}")
@@ -218,6 +281,7 @@ class STLCGDistanceMonitor(Node):
         self.get_logger().info(f"stream_id={self.monitor.stream_id}")
         self.get_logger().info(f"run_id={self.monitor.run_id}")
         self.get_logger().info("opiec_query_services=true")
+        self.get_logger().info(f"sar_enabled={self.sar_enabled}")
         if self.persistence is not None:
             self.get_logger().info(
                 "postgres_persistence=true "
@@ -249,6 +313,13 @@ class STLCGDistanceMonitor(Node):
                     )
             if self.persistence is not None:
                 self.get_logger().info("opiec_bridge_audit=true")
+        if self.sar_mission is not None:
+            self.get_logger().info(
+                "sar_topics=true "
+                "detection_topic=~/sar_detections "
+                "command_topic=~/sar_commands "
+                "state_topic=~/sar_state"
+            )
         if self.visualizer is not None:
             self.visualizer.render(
                 compiled_rules=self.monitor.compiled_rules,
@@ -289,6 +360,22 @@ class STLCGDistanceMonitor(Node):
             self._drone2_received = True
             self.get_logger().info("Received first pose on /Drone_2/pose")
 
+    def human_callback(self, msg: PoseStamped) -> None:
+        self.human = self._pose_to_array(msg)
+        if not self._human_received:
+            self._human_received = True
+            self.get_logger().info("Received first pose on /human/pose")
+
+    def sar_detection_callback(self, msg: String) -> None:
+        if self.sar_mission is None:
+            return
+        try:
+            detection = SearchDetection.from_json(msg.data)
+        except (KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
+            self.get_logger().error(f"Invalid SAR detection payload: {exc}")
+            return
+        self._pending_sar_detections.append(detection)
+
     def sample_and_monitor(self) -> None:
         origin = self.origin
         drone1 = self.drone1
@@ -308,8 +395,15 @@ class STLCGDistanceMonitor(Node):
         bridge_update = None
         opiec_credible_intervals = {}
         opiec_status_message = self._current_opiec_status_message()
+        sar_commands: tuple[dict[str, object], ...] = ()
 
         if not result.is_ready:
+            sar_commands = self._process_sar_step(
+                sample_index=result.sample_index,
+                timestamp_ns=sample_time_ns,
+                safe_to_dispatch=False,
+                safety_blockers=("stl_window_not_ready",),
+            )
             if self.opiec_integration is not None:
                 opiec_status_message = self._current_opiec_status_message(
                     collecting_message=(
@@ -326,6 +420,10 @@ class STLCGDistanceMonitor(Node):
             self.get_logger().info(
                 f"Collecting samples: {result.collected_samples}/{result.window_steps}"
             )
+            if sar_commands:
+                self.get_logger().info(
+                    "SAR commands: " + ", ".join(command["action"] for command in sar_commands)
+                )
             return
 
         if self.opiec_integration is not None:
@@ -337,6 +435,12 @@ class STLCGDistanceMonitor(Node):
                 opiec_credible_intervals = self.get_all_opiec_credible_intervals()
             elif self.opiec_package_status is not None and not self.opiec_package_status.is_ready:
                 opiec_status_message = self._current_opiec_status_message()
+        sar_commands = self._process_sar_step(
+            sample_index=result.sample_index,
+            timestamp_ns=result.timestamp_ns,
+            safe_to_dispatch=bool(result.ok_now),
+            safety_blockers=self._sar_safety_blockers(result),
+        )
         if self.visualizer is not None:
             self.visualizer.render(
                 compiled_rules=self.monitor.compiled_rules,
@@ -346,13 +450,18 @@ class STLCGDistanceMonitor(Node):
                 opiec_credible_intervals=opiec_credible_intervals,
                 opiec_status_message=opiec_status_message,
             )
-        self._log_result(result, bridge_update=bridge_update)
+        self._log_result(
+            result,
+            bridge_update=bridge_update,
+            sar_commands=sar_commands,
+        )
 
     def _log_result(
         self,
         result: MonitorResult,
         *,
         bridge_update: Optional[OpiecBridgeUpdate] = None,
+        sar_commands: tuple[dict[str, object], ...] = (),
     ) -> None:
         lines = ["", "Instantaneous rule evaluations:"]
 
@@ -392,6 +501,10 @@ class STLCGDistanceMonitor(Node):
                 )
 
         self.get_logger().info("\n".join(lines))
+        if sar_commands:
+            self.get_logger().info(
+                "SAR commands: " + ", ".join(command["action"] for command in sar_commands)
+            )
 
     def get_latest_belief(
         self,
@@ -536,6 +649,16 @@ class STLCGDistanceMonitor(Node):
     def get_opiec_package_status(self):
         return self.opiec_package_status
 
+    def get_sar_mission_snapshot(self):
+        if self.sar_mission is None:
+            return None
+        return self.sar_mission.get_snapshot()
+
+    def explain_sar_candidate(self, candidate_id: str):
+        if self.sar_mission is None:
+            return None
+        return self.sar_mission.explain_candidate(candidate_id)
+
     def get_latest_persisted_opiec_point(
         self,
         series_id: str,
@@ -581,6 +704,109 @@ class STLCGDistanceMonitor(Node):
         if collecting_message is not None:
             return collecting_message
         return "oPIEC bridge ready"
+
+    def _process_sar_step(
+        self,
+        *,
+        sample_index: int,
+        timestamp_ns: int,
+        safe_to_dispatch: bool,
+        safety_blockers: tuple[str, ...],
+    ) -> tuple[dict[str, object], ...]:
+        if self.sar_mission is None:
+            self._pending_sar_detections.clear()
+            return ()
+
+        commands = self.sar_mission.process_step(
+            sample_index=sample_index,
+            timestamp_ns=timestamp_ns,
+            drone_positions={
+                drone_id: self._tuple_from_array(position)
+                for drone_id, position in (
+                    ("drone1", self.drone1),
+                    ("drone2", self.drone2),
+                )
+                if position is not None
+            },
+            human_position=(
+                None if self.human is None else self._tuple_from_array(self.human)
+            ),
+            detections=tuple(self._pending_sar_detections),
+            safety_clear=safe_to_dispatch,
+            safety_blockers=safety_blockers,
+        )
+        self._pending_sar_detections.clear()
+
+        snapshot = self.sar_mission.get_snapshot()
+        self._publish_json_topic(self.sar_state_publisher, snapshot)
+        for command in commands:
+            self._publish_json_topic(self.sar_command_publisher, command)
+        return tuple(
+            self._json_ready(command)
+            for command in commands
+        )
+
+    @staticmethod
+    def _sar_safety_blockers(result: MonitorResult) -> tuple[str, ...]:
+        if not result.is_ready:
+            return ("stl_window_not_ready",)
+        group_blockers = tuple(
+            group.name for group in result.group_evaluations if not group.ok_now
+        )
+        if group_blockers:
+            return group_blockers
+        return tuple(
+            rule.name for rule in result.rule_evaluations if not rule.ok_now
+        )
+
+    def _handle_sar_snapshot_service(
+        self,
+        _request: Trigger.Request,
+        response: Trigger.Response,
+    ) -> Trigger.Response:
+        if not self._ensure_sar_available(response):
+            return response
+        snapshot = self.get_sar_mission_snapshot()
+        if snapshot is None:
+            response.success = False
+            response.message = "SAR mission snapshot is unavailable"
+            return response
+        return self._set_json_response(
+            response,
+            {
+                "run_id": self.monitor.run_id,
+                "stream_id": self.monitor.stream_id,
+                "mission": snapshot,
+            },
+        )
+
+    def _handle_sar_explain_candidate_service(
+        self,
+        _request: Trigger.Request,
+        response: Trigger.Response,
+    ) -> Trigger.Response:
+        if not self._ensure_sar_available(response):
+            return response
+        candidate_id = self._required_query_string_parameter(
+            "sar_query_candidate_id",
+            response,
+            label="candidate id",
+        )
+        if candidate_id is None:
+            return response
+        explanation = self.explain_sar_candidate(candidate_id)
+        if explanation is None:
+            response.success = False
+            response.message = f'No SAR candidate explanation available for "{candidate_id}"'
+            return response
+        return self._set_json_response(
+            response,
+            {
+                "run_id": self.monitor.run_id,
+                "stream_id": self.monitor.stream_id,
+                "explanation": explanation,
+            },
+        )
 
     def _handle_opiec_query_records_service(
         self,
@@ -772,6 +998,13 @@ class STLCGDistanceMonitor(Node):
             return False
         return True
 
+    def _ensure_sar_available(self, response: Trigger.Response) -> bool:
+        if self.sar_mission is None:
+            response.success = False
+            response.message = "SAR mission logic is disabled"
+            return False
+        return True
+
     def _required_query_string_parameter(
         self,
         parameter_name: str,
@@ -835,6 +1068,14 @@ class STLCGDistanceMonitor(Node):
         )
         return response
 
+    def _publish_json_topic(self, publisher, payload: object) -> None:
+        message = String()
+        message.data = json.dumps(
+            self._json_ready(payload),
+            sort_keys=True,
+        )
+        publisher.publish(message)
+
     @classmethod
     def _json_ready(cls, value: object) -> object:
         if is_dataclass(value):
@@ -850,3 +1091,7 @@ class STLCGDistanceMonitor(Node):
         if self.persistence is not None:
             self.persistence.close()
         return super().destroy_node()
+
+    @staticmethod
+    def _tuple_from_array(value: jnp.ndarray) -> tuple[float, float, float]:
+        return tuple(float(component) for component in value.tolist())
