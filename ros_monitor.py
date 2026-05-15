@@ -63,6 +63,9 @@ class STLCGDistanceMonitor(Node):
         self.origin: Optional[jnp.ndarray] = None
         self.drone1: Optional[jnp.ndarray] = None
         self.drone2: Optional[jnp.ndarray] = None
+        self._origin_received = False
+        self._drone1_received = False
+        self._drone2_received = False
 
         self.persistence = (
             AsyncMonitorPersistence.from_postgres(
@@ -83,25 +86,25 @@ class STLCGDistanceMonitor(Node):
             )
         self.visualizer = visualizer
 
-        self.create_subscription(
+        self.origin_subscription = self.create_subscription(
             PoseStamped,
             "/Carter_1/pose",
             self.origin_callback,
             10,
         )
-        self.create_subscription(
+        self.drone1_subscription = self.create_subscription(
             PoseStamped,
-            "/Drone_1/pose",
+            "/Person_1/pose",
             self.drone1_callback,
             10,
         )
-        self.create_subscription(
+        self.drone2_subscription = self.create_subscription(
             PoseStamped,
-            "/Drone_2/pose",
+            "/Person_2/pose",
             self.drone2_callback,
             10,
         )
-        self.create_timer(self.sample_period_sec, self.sample_and_monitor)
+        self.sample_timer = self.create_timer(self.sample_period_sec, self.sample_and_monitor)
 
         self.get_logger().info("STLCG++ / STLJAX distance monitor started.")
         self.get_logger().info(f"threshold_m={self.threshold_m}")
@@ -137,12 +140,21 @@ class STLCGDistanceMonitor(Node):
 
     def origin_callback(self, msg: PoseStamped) -> None:
         self.origin = self._pose_to_array(msg)
+        if not self._origin_received:
+            self._origin_received = True
+            self.get_logger().info("Received first pose on /Carter_1/pose")
 
     def drone1_callback(self, msg: PoseStamped) -> None:
         self.drone1 = self._pose_to_array(msg)
+        if not self._drone1_received:
+            self._drone1_received = True
+            self.get_logger().info("Received first pose on /Drone_1/pose")
 
     def drone2_callback(self, msg: PoseStamped) -> None:
         self.drone2 = self._pose_to_array(msg)
+        if not self._drone2_received:
+            self._drone2_received = True
+            self.get_logger().info("Received first pose on /Drone_2/pose")
 
     def sample_and_monitor(self) -> None:
         origin = self.origin

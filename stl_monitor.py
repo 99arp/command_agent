@@ -258,15 +258,20 @@ class STLDistanceMonitor:
         )
         row = jnp.concatenate([origin, drone1, drone2], axis=0)
         self.trace_buffer.append(row)
+        positions = {
+            "origin": self._vector_to_tuple(origin),
+            "drone1": self._vector_to_tuple(drone1),
+            "drone2": self._vector_to_tuple(drone2),
+        }
         if self.persistence is not None and self.persist_samples:
             self.persistence.record_sample(
                 PersistedSample(
                     stream_id=self.stream_id,
                     sample_index=self.sample_index,
                     timestamp_ns=resolved_timestamp_ns,
-                    origin=self._vector_to_tuple(origin),
-                    drone1=self._vector_to_tuple(drone1),
-                    drone2=self._vector_to_tuple(drone2),
+                    origin=positions["origin"],
+                    drone1=positions["drone1"],
+                    drone2=positions["drone2"],
                 )
             )
 
@@ -367,8 +372,7 @@ class STLDistanceMonitor:
                     for group_eval in group_evaluations
                 ),
             )
-
-        return MonitorResult(
+        result = MonitorResult(
             is_ready=True,
             sample_index=self.sample_index,
             timestamp_ns=resolved_timestamp_ns,
@@ -379,6 +383,8 @@ class STLDistanceMonitor:
             ok_now=ok_now,
             ok_window=ok_window,
         )
+
+        return result
 
     def get_latest_belief(
         self,
