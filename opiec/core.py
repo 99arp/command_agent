@@ -217,6 +217,7 @@ def run_batches(
     probabilities: Sequence[float] | Iterable[float],
     threshold: float,
     batch_size: int = 1,
+    start_timestamp: int = 0,
     working_memory_size: int = sys.maxsize,
     resolver: ResolverSpec | None = None,
     verbose: bool = False,
@@ -224,12 +225,14 @@ def run_batches(
     values = list(probabilities)
     if batch_size <= 0:
         raise ValueError("batch_size must be positive")
+    if start_timestamp < 0:
+        raise ValueError("start_timestamp must be non-negative")
 
     previous_prefix = 0.0
     support_set: list[SupportSetItem] | None = None
     intervals: list[ScoredInterval] = []
     ignore_value = float(sys.maxsize)
-    end_timestamp = -1
+    end_timestamp = start_timestamp - 1
 
     for batch in _generate_batches(values, batch_size):
         batch_intervals, support_set, previous_prefix, ignore_value, end_timestamp = (

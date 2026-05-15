@@ -935,18 +935,12 @@ class Always(STL_Formula):
         # if self.interval is None:
         #     interval = [0,T-1]
         #     sign = -1.
-        def true_func(_interval, T):
-            return [_interval[0], T-1], -1., _interval[0]
-        def false_func(_interval, T):
-            return _interval, 1., 0
-        operands = (self._interval, T,)
-        interval, sign, offset = cond(self._interval[1] == jnp.inf, true_func, false_func, *operands)
-        # if self._interval[1] == jnp.inf:
-        #     interval = [self.interval[0], T-1]
-        #     sign = -1.
-        #     offset = self.interval[0]
-        # else:
-        #     interval = self.interval
+        if self._interval[1] == jnp.inf:
+            interval = [self._interval[0], T - 1]
+            sign = -1.0
+            offset = self._interval[0]
+        else:
+            interval = self._interval
         signal_matrix = signal.reshape([T,1]) @ jnp.ones([1,T])
         if padding == "last":
             pad_value = signal[-1]

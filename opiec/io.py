@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 import re
@@ -21,6 +22,8 @@ DEFAULT_EVENTS = {
     "caviar": (("moving", "true"), ("meeting", "true")),
     "maritime": (("loitering", "true"), ("rendezVous", "true")),
 }
+
+SeriesPoint = tuple[int, float]
 
 
 @dataclass(frozen=True)
@@ -140,6 +143,60 @@ def load_probability_series(preprocessed_path: Path) -> dict[str, list[float]]:
         previous_probability_by_key[key] = probability
 
     return series_by_key
+
+
+def _densify_series_points(points: Sequence[SeriesPoint]) -> tuple[int, list[float]]:
+    if not points:
+        raise ValueError("Each series requires at least one point.")
+
+    sorted_points = sorted(points, key=lambda item: item[0])
+    start_timestamp = sorted_points[0][0]
+    if start_timestamp < 0:
+        raise ValueError("Timestamps must be non-negative.")
+
+    dense_probabilities: list[float] = [float(sorted_points[0][1])]
+    previous_timestamp = start_timestamp
+    previous_probability = dense_probabilities[0]
+
+    for timestamp, probability in sorted_points[1:]:
+        if timestamp <= previous_timestamp:
+            raise ValueError("Series timestamps must be strictly increasing.")
+        if timestamp < 0:
+            raise ValueError("Timestamps must be non-negative.")
+
+        for _ in range(previous_timestamp + 1, timestamp):
+            dense_probabilities.append(previous_probability)
+
+        probability_value = float(probability)
+        dense_probabilities.append(probability_value)
+        previous_timestamp = timestamp
+        previous_probability = probability_value
+
+    return start_timestamp, dense_probabilities
+
+
+def run_opiec_series(
+    points_by_series: dict[str, Sequence[SeriesPoint]],
+    threshold: float,
+    batch_size: int,
+    working_memory_size: int,
+    resolver: ResolverSpec | None,
+    verbose: bool = False,
+) -> dict[str, list[tuple[int, int]]]:
+    intervals_by_series: dict[str, list[tuple[int, int]]] = {}
+    for series_id, points in points_by_series.items():
+        start_timestamp, dense_probabilities = _densify_series_points(points)
+        intervals = run_batches(
+            dense_probabilities,
+            threshold=threshold,
+            batch_size=batch_size,
+            start_timestamp=start_timestamp,
+            working_memory_size=working_memory_size,
+            resolver=resolver,
+            verbose=verbose,
+        )
+        intervals_by_series[series_id] = select_credible_intervals(intervals)
+    return intervals_by_series
 
 
 def split_probec_output(

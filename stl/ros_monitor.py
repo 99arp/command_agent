@@ -4,6 +4,7 @@ from typing import Callable, Optional
 
 import jax.numpy as jnp
 from geometry_msgs.msg import PoseStamped
+from opiec.stl_bridge import ProbabilisticPoint
 from rclpy.node import Node
 
 from .monitor import (
@@ -13,6 +14,7 @@ from .monitor import (
     RuleBeliefSnapshot,
     STLDistanceMonitor,
 )
+from .opiec_integration import OpiecBridgeConfig, OpiecBridgeUpdate, StlOpiecIntegration
 from .persistence import AsyncMonitorPersistence, PersistedSample
 from .visualizer import STLRuntimeVisualizer
 
@@ -41,6 +43,15 @@ class STLCGDistanceMonitor(Node):
         self.declare_parameter("postgres_dsn", "")
         self.declare_parameter("postgres_batch_size", 256)
         self.declare_parameter("postgres_flush_interval_sec", 0.1)
+        self.declare_parameter("bridge_to_opiec", False)
+        self.declare_parameter("opiec_threshold", 0.5)
+        self.declare_parameter("opiec_batch_size", 1)
+        self.declare_parameter("opiec_working_memory_size", 2)
+        self.declare_parameter("opiec_rule_signal", "instant")
+        self.declare_parameter("opiec_probability_scale", 1.0)
+        self.declare_parameter("opiec_probability_midpoint", 0.0)
+        self.declare_parameter("opiec_probability_epsilon", 1e-6)
+        self.declare_parameter("opiec_verbose", False)
 
         self.threshold_m = float(self.get_parameter("threshold_m").value)
         self.window_sec = float(self.get_parameter("window_sec").value)
@@ -51,6 +62,23 @@ class STLCGDistanceMonitor(Node):
         self.postgres_flush_interval_sec = float(
             self.get_parameter("postgres_flush_interval_sec").value
         )
+        self.bridge_to_opiec = bool(self.get_parameter("bridge_to_opiec").value)
+        self.opiec_threshold = float(self.get_parameter("opiec_threshold").value)
+        self.opiec_batch_size = int(self.get_parameter("opiec_batch_size").value)
+        self.opiec_working_memory_size = int(
+            self.get_parameter("opiec_working_memory_size").value
+        )
+        self.opiec_rule_signal = str(self.get_parameter("opiec_rule_signal").value)
+        self.opiec_probability_scale = float(
+            self.get_parameter("opiec_probability_scale").value
+        )
+        self.opiec_probability_midpoint = float(
+            self.get_parameter("opiec_probability_midpoint").value
+        )
+        self.opiec_probability_epsilon = float(
+            self.get_parameter("opiec_probability_epsilon").value
+        )
+        self.opiec_verbose = bool(self.get_parameter("opiec_verbose").value)
 
         if self.sample_rate_hz <= 0.0:
             raise ValueError("sample_rate_hz must be greater than 0.0")
@@ -84,6 +112,22 @@ class STLCGDistanceMonitor(Node):
                 self.window_steps,
                 persistence=self.persistence,
             )
+        self.opiec_integration = (
+            StlOpiecIntegration(
+                OpiecBridgeConfig(
+                    threshold=self.opiec_threshold,
+                    batch_size=self.opiec_batch_size,
+                    working_memory_size=self.opiec_working_memory_size,
+                    rule_signal=self.opiec_rule_signal,
+                    scale=self.opiec_probability_scale,
+                    midpoint=self.opiec_probability_midpoint,
+                    epsilon=self.opiec_probability_epsilon,
+                    verbose=self.opiec_verbose,
+                )
+            )
+            if self.bridge_to_opiec
+            else None
+        )
         self.visualizer = visualizer
 
         self.origin_subscription = self.create_subscription(
@@ -118,6 +162,14 @@ class STLCGDistanceMonitor(Node):
                 "postgres_persistence=true "
                 f"batch_size={self.postgres_batch_size} "
                 f"flush_interval_sec={self.postgres_flush_interval_sec}"
+            )
+        if self.opiec_integration is not None:
+            self.get_logger().info(
+                "opiec_bridge=true "
+                f"threshold={self.opiec_threshold} "
+                f"batch_size={self.opiec_batch_size} "
+                f"working_memory_size={self.opiec_working_memory_size} "
+                f"rule_signal={self.opiec_rule_signal}"
             )
         if self.visualizer is not None:
             self.visualizer.render(
@@ -185,9 +237,20 @@ class STLCGDistanceMonitor(Node):
             )
             return
 
-        self._log_result(result)
+        bridge_update = None
+        if self.opiec_integration is not None:
+            bridge_update = self.opiec_integration.feed_monitor_result(
+                result,
+                stream_id=self.monitor.stream_id,
+            )
+        self._log_result(result, bridge_update=bridge_update)
 
-    def _log_result(self, result: MonitorResult) -> None:
+    def _log_result(
+        self,
+        result: MonitorResult,
+        *,
+        bridge_update: Optional[OpiecBridgeUpdate] = None,
+    ) -> None:
         lines = ["", "Instantaneous rule evaluations:"]
 
         for rule in result.rule_evaluations:
@@ -215,6 +278,15 @@ class STLCGDistanceMonitor(Node):
             f"sample_index={result.sample_index}, timestamp_ns={result.timestamp_ns}"
         )
         lines.append(f"ok_now={result.ok_now}, ok_window={result.ok_window}")
+        if bridge_update is not None:
+            lines.append("oPIEC bridge output:")
+            for point in bridge_update.points:
+                latest_interval = self.get_opiec_credible_intervals(point.series_id)
+                latest_interval_text = latest_interval[-1] if latest_interval else None
+                lines.append(
+                    f"  {point.series_id}: p={point.probability:.4f}, "
+                    f"latest_credible_interval={latest_interval_text}"
+                )
 
         self.get_logger().info("\n".join(lines))
 
@@ -264,6 +336,26 @@ class STLCGDistanceMonitor(Node):
 
     def get_sample_at_step(self, sample_index: int) -> Optional[PersistedSample]:
         return self.monitor.get_sample_at_step(sample_index)
+
+    def get_latest_opiec_update(self) -> Optional[OpiecBridgeUpdate]:
+        if self.opiec_integration is None:
+            return None
+        return self.opiec_integration.get_latest_update()
+
+    def get_latest_opiec_points(self) -> tuple[ProbabilisticPoint, ...]:
+        if self.opiec_integration is None:
+            return ()
+        return self.opiec_integration.get_latest_points()
+
+    def get_opiec_credible_intervals(self, series_id: str) -> tuple[tuple[int, int], ...]:
+        if self.opiec_integration is None:
+            return ()
+        return self.opiec_integration.get_credible_intervals(series_id)
+
+    def get_all_opiec_credible_intervals(self) -> dict[str, tuple[tuple[int, int], ...]]:
+        if self.opiec_integration is None:
+            return {}
+        return self.opiec_integration.get_all_credible_intervals()
 
     def destroy_node(self):
         self.monitor.close()

@@ -12,6 +12,7 @@ There is also a root `main.py` shim that forwards to `stl.main.main()`.
 ### STL package
 
 - `stl/monitor.py`: pure STL monitor logic, in-memory history, replay support, and rule loading.
+- `stl/opiec_integration.py`: in-memory STL-to-oPIEC integration wrapper used by the ROS node.
 - `stl/persistence.py`: async persistence layer plus the Postgres backend and query helpers.
 - `stl/ros_monitor.py`: ROS2 adapter that owns parameters, subscriptions, sampling, and logging.
 - `stl/visualizer.py`: Graphviz-based live visualization renderer.
@@ -21,6 +22,7 @@ There is also a root `main.py` shim that forwards to `stl.main.main()`.
 - `stl/sql/stl_monitor_postgres.sql`: Postgres schema for persisted samples and evaluations.
 - `stl/stl_viz/`: generated visualization artifacts.
 - `stl/tests/test_persistence.py`: focused tests for the async persistence layer.
+- `stl/tests/test_opiec_integration.py`: focused tests for the live STL-to-oPIEC integration wrapper.
 
 ### oPIEC package
 
@@ -29,9 +31,11 @@ There is also a root `main.py` shim that forwards to `stl.main.main()`.
 - `opiec/support.py`: support-set maintenance strategies and resolver selection.
 - `opiec/credibility.py`: overlap resolution by interval credibility.
 - `opiec/io.py`: Prob-EC-compatible line parsing, series loading, splitting, and file output.
+- `opiec/stl_bridge/`: STL-to-oPIEC bridge package with conversion helpers, online bridging, and focused bridge docs.
 - `opiec/prob_ec/`: bundled Prob-EC Prolog runtime.
 - `opiec/applications/`: bundled CAVIAR, maritime, and toy application assets.
 - `opiec/tests/test_runtime.py`: focused tests for the extracted runtime.
+- `opiec/tests/test_stl_bridge.py`: focused tests for the STL-to-oPIEC bridge.
 
 ## STL Runtime Model
 
@@ -146,12 +150,27 @@ Expected pattern:
 - `postgres_dsn`
 - `postgres_batch_size`
 - `postgres_flush_interval_sec`
+- `bridge_to_opiec`
+- `opiec_threshold`
+- `opiec_batch_size`
+- `opiec_working_memory_size`
+- `opiec_rule_signal`
+- `opiec_probability_scale`
+- `opiec_probability_midpoint`
+- `opiec_probability_epsilon`
+- `opiec_verbose`
 
 When Postgres is enabled:
 
 - the schema is created automatically by the backend
 - the node logs `stream_id` and `run_id` on startup
 - the timer callback still only enqueues writes
+
+When STL-to-oPIEC bridging is enabled:
+
+- ready monitor results are converted in memory on the ROS timer path
+- interval state is updated through `opiec.stl_bridge.OnlineOpiecBridge`
+- callers can query the latest bridge points and credible intervals from the node
 
 ## Query Semantics
 
@@ -193,15 +212,15 @@ If you change this code, preserve these invariants:
 Current low-cost STL checks:
 
 ```bash
-python3 -m py_compile main.py stl/__init__.py stl/__main__.py stl/main.py stl/formula.py stl/monitor.py stl/persistence.py stl/ros_monitor.py stl/utils.py stl/visualizer.py stl/tests/__init__.py stl/tests/test_persistence.py
-python3 -m unittest -v stl.tests.test_persistence
+python3 -m py_compile main.py stl/__init__.py stl/__main__.py stl/main.py stl/formula.py stl/monitor.py stl/opiec_integration.py stl/persistence.py stl/ros_monitor.py stl/utils.py stl/visualizer.py stl/tests/__init__.py stl/tests/test_opiec_integration.py stl/tests/test_persistence.py
+python3 -m unittest -v stl.tests.test_opiec_integration stl.tests.test_persistence
 ```
 
 Current low-cost oPIEC checks:
 
 ```bash
-python3 -m py_compile opiec/__init__.py opiec/__main__.py opiec/cli.py opiec/core.py opiec/credibility.py opiec/io.py opiec/support.py opiec/tests/__init__.py opiec/tests/test_runtime.py
-python3 -m unittest -v opiec.tests.test_runtime
+python3 -m py_compile opiec/__init__.py opiec/__main__.py opiec/cli.py opiec/core.py opiec/credibility.py opiec/io.py opiec/support.py opiec/stl_bridge/__init__.py opiec/stl_bridge/conversion.py opiec/stl_bridge/models.py opiec/stl_bridge/online.py opiec/tests/__init__.py opiec/tests/test_runtime.py opiec/tests/test_stl_bridge.py
+python3 -m unittest -v opiec.tests.test_runtime opiec.tests.test_stl_bridge
 ```
 
 Optional dependency for Postgres:
