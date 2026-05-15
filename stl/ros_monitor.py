@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Callable, Optional
 
 import jax.numpy as jnp
@@ -14,8 +15,13 @@ from .monitor import (
     RuleBeliefSnapshot,
     STLDistanceMonitor,
 )
-from .opiec_integration import OpiecBridgeConfig, OpiecBridgeUpdate, StlOpiecIntegration
-from .persistence import AsyncMonitorPersistence, PersistedSample
+from .opiec_integration import (
+    OpiecBridgeConfig,
+    OpiecBridgeUpdate,
+    StlOpiecIntegration,
+    build_declaration_specs,
+)
+from .persistence import AsyncMonitorPersistence, PersistedOpiecPoint, PersistedSample
 from .visualizer import STLRuntimeVisualizer
 
 DistanceMonitorFactory = Callable[..., DistanceMonitor]
@@ -52,6 +58,8 @@ class STLCGDistanceMonitor(Node):
         self.declare_parameter("opiec_probability_midpoint", 0.0)
         self.declare_parameter("opiec_probability_epsilon", 1e-6)
         self.declare_parameter("opiec_verbose", False)
+        self.declare_parameter("opiec_output_root", str(Path(__file__).resolve().parents[1] / "opiec_outputs"))
+        self.declare_parameter("opiec_package_name", "drone_rules")
 
         self.threshold_m = float(self.get_parameter("threshold_m").value)
         self.window_sec = float(self.get_parameter("window_sec").value)
@@ -79,6 +87,8 @@ class STLCGDistanceMonitor(Node):
             self.get_parameter("opiec_probability_epsilon").value
         )
         self.opiec_verbose = bool(self.get_parameter("opiec_verbose").value)
+        self.opiec_output_root = Path(str(self.get_parameter("opiec_output_root").value))
+        self.opiec_package_name = str(self.get_parameter("opiec_package_name").value)
 
         if self.sample_rate_hz <= 0.0:
             raise ValueError("sample_rate_hz must be greater than 0.0")
@@ -112,6 +122,11 @@ class STLCGDistanceMonitor(Node):
                 self.window_steps,
                 persistence=self.persistence,
             )
+        declaration_specs = build_declaration_specs(
+            compiled_rules=self.monitor.compiled_rules,
+            grouped_rules=self.monitor.grouped_rules,
+            rule_signal=self.opiec_rule_signal,
+        )
         self.opiec_integration = (
             StlOpiecIntegration(
                 OpiecBridgeConfig(
@@ -123,9 +138,20 @@ class STLCGDistanceMonitor(Node):
                     midpoint=self.opiec_probability_midpoint,
                     epsilon=self.opiec_probability_epsilon,
                     verbose=self.opiec_verbose,
-                )
+                ),
+                audit_sink=self.persistence,
+                run_id=self.monitor.run_id,
+                package_output_root=self.opiec_output_root,
+                package_name=self.opiec_package_name,
+                stream_id=self.monitor.stream_id,
+                declaration_specs=declaration_specs,
             )
             if self.bridge_to_opiec
+            else None
+        )
+        self.opiec_package_status = (
+            self.opiec_integration.get_package_status()
+            if self.opiec_integration is not None
             else None
         )
         self.visualizer = visualizer
@@ -171,12 +197,32 @@ class STLCGDistanceMonitor(Node):
                 f"working_memory_size={self.opiec_working_memory_size} "
                 f"rule_signal={self.opiec_rule_signal}"
             )
+            if self.opiec_package_status is not None:
+                self.get_logger().info(
+                    f"opiec_package_dir={self.opiec_package_status.layout.package_dir}"
+                )
+                self.get_logger().info(
+                    f"opiec_declarations_path={self.opiec_package_status.layout.declarations_path}"
+                )
+                if self.opiec_package_status.is_ready:
+                    self.get_logger().info("opiec_package_ready=true")
+                else:
+                    for error in self.opiec_package_status.errors:
+                        self.get_logger().error(error)
+                    self.get_logger().error(
+                        "oPIEC bridge startup blocked until the generated package is completed."
+                    )
+            if self.persistence is not None:
+                self.get_logger().info("opiec_bridge_audit=true")
         if self.visualizer is not None:
             self.visualizer.render(
                 compiled_rules=self.monitor.compiled_rules,
                 combine_operator=self.monitor.combine_operator,
                 result=None,
                 status_message="waiting for pose topics",
+                opiec_status_message=self._current_opiec_status_message(
+                    collecting_message="waiting for pose topics"
+                ),
             )
             self.get_logger().info(
                 f"visualization_html={self.visualizer.artifacts.html_path}"
@@ -224,24 +270,46 @@ class STLCGDistanceMonitor(Node):
             drone2,
             sample_time_ns=sample_time_ns,
         )
-        if self.visualizer is not None:
-            self.visualizer.render(
-                compiled_rules=self.monitor.compiled_rules,
-                combine_operator=self.monitor.combine_operator,
-                result=result,
-            )
+        bridge_update = None
+        opiec_credible_intervals = {}
+        opiec_status_message = self._current_opiec_status_message()
 
         if not result.is_ready:
+            if self.opiec_integration is not None:
+                opiec_status_message = self._current_opiec_status_message(
+                    collecting_message=(
+                        f"collecting samples {result.collected_samples}/{result.window_steps}"
+                    )
+                )
+            if self.visualizer is not None:
+                self.visualizer.render(
+                    compiled_rules=self.monitor.compiled_rules,
+                    combine_operator=self.monitor.combine_operator,
+                    result=result,
+                    opiec_status_message=opiec_status_message,
+                )
             self.get_logger().info(
                 f"Collecting samples: {result.collected_samples}/{result.window_steps}"
             )
             return
 
-        bridge_update = None
         if self.opiec_integration is not None:
             bridge_update = self.opiec_integration.feed_monitor_result(
                 result,
                 stream_id=self.monitor.stream_id,
+            )
+            if bridge_update is not None:
+                opiec_credible_intervals = self.get_all_opiec_credible_intervals()
+            elif self.opiec_package_status is not None and not self.opiec_package_status.is_ready:
+                opiec_status_message = self._current_opiec_status_message()
+        if self.visualizer is not None:
+            self.visualizer.render(
+                compiled_rules=self.monitor.compiled_rules,
+                combine_operator=self.monitor.combine_operator,
+                result=result,
+                opiec_update=bridge_update,
+                opiec_credible_intervals=opiec_credible_intervals,
+                opiec_status_message=opiec_status_message,
             )
         self._log_result(result, bridge_update=bridge_update)
 
@@ -356,6 +424,60 @@ class STLCGDistanceMonitor(Node):
         if self.opiec_integration is None:
             return {}
         return self.opiec_integration.get_all_credible_intervals()
+
+    def get_opiec_declaration_records(self):
+        if self.opiec_integration is None:
+            return ()
+        return self.opiec_integration.get_declaration_records()
+
+    def get_opiec_package_status(self):
+        return self.opiec_package_status
+
+    def get_latest_persisted_opiec_point(
+        self,
+        series_id: str,
+    ) -> Optional[PersistedOpiecPoint]:
+        if self.persistence is None:
+            return None
+        return self.persistence.get_latest_opiec_point(self.monitor.run_id, series_id)
+
+    def get_persisted_opiec_point_series(
+        self,
+        *,
+        series_id: Optional[str] = None,
+        source_name: Optional[str] = None,
+        start_time_ns: Optional[int] = None,
+        end_time_ns: Optional[int] = None,
+        start_sample_index: Optional[int] = None,
+        end_sample_index: Optional[int] = None,
+    ) -> tuple[PersistedOpiecPoint, ...]:
+        if self.persistence is None:
+            return ()
+        return self.persistence.get_opiec_point_series(
+            self.monitor.run_id,
+            series_id=series_id,
+            source_name=source_name,
+            start_time_ns=start_time_ns,
+            end_time_ns=end_time_ns,
+            start_sample_index=start_sample_index,
+            end_sample_index=end_sample_index,
+        )
+
+    def _current_opiec_status_message(
+        self,
+        *,
+        collecting_message: str | None = None,
+    ) -> str:
+        if self.opiec_integration is None:
+            return "oPIEC bridge disabled"
+        if self.opiec_package_status is not None and not self.opiec_package_status.is_ready:
+            return (
+                "oPIEC bridge blocked: complete "
+                f"{self.opiec_output_root.name}/{self.opiec_package_name} package files"
+            )
+        if collecting_message is not None:
+            return collecting_message
+        return "oPIEC bridge ready"
 
     def destroy_node(self):
         self.monitor.close()

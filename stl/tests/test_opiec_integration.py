@@ -1,9 +1,15 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from tempfile import TemporaryDirectory
 import unittest
 
-from stl.opiec_integration import OpiecBridgeConfig, StlOpiecIntegration
+from stl.opiec_integration import (
+    OpiecBridgeConfig,
+    StlOpiecIntegration,
+    build_declaration_specs,
+    prepare_opiec_package,
+)
 
 
 @dataclass(frozen=True)
@@ -17,6 +23,11 @@ class _RuleEvaluation:
 class _GroupEvaluation:
     name: str
     window_robustness: float
+
+
+@dataclass(frozen=True)
+class _CompiledRule:
+    name: str
 
 
 @dataclass(frozen=True)
@@ -64,6 +75,9 @@ class StlOpiecIntegrationTests(unittest.TestCase):
         self.assertEqual(first_update.sample_index, 173)
         self.assertEqual(first_update.points[0].series_id, "rule_safe_distance(stream_1)=true")
         self.assertEqual(first_update.points[1].series_id, "group_formation_ok(stream_1)=true")
+        self.assertEqual(first_update.declaration_records[0].source_name, "safe_distance")
+        self.assertEqual(first_update.declaration_records[0].source_signal, "instant")
+        self.assertEqual(first_update.declaration_records[1].source_kind, "group")
 
         integration.feed_monitor_result(
             _MonitorResult(
@@ -116,6 +130,120 @@ class StlOpiecIntegrationTests(unittest.TestCase):
     def test_config_validates_probability_threshold(self) -> None:
         with self.assertRaises(ValueError):
             OpiecBridgeConfig(threshold=1.1)
+
+    def test_prepare_opiec_package_generates_scaffold_and_validation_errors(self) -> None:
+        with TemporaryDirectory() as tmp_dir:
+            declaration_specs = build_declaration_specs(
+                compiled_rules=(_CompiledRule(name="safe_distance"),),
+                grouped_rules=("formation_ok",),
+                rule_signal="instant",
+            )
+            package_status = prepare_opiec_package(
+                output_root=tmp_dir,
+                package_name="drone_rules",
+                stream_id="stream-1",
+                declaration_specs=declaration_specs,
+            )
+
+            declarations = package_status.layout.declarations_path.read_text(encoding="utf-8")
+            loader = package_status.layout.loader_path.read_text(encoding="utf-8")
+            time_model = package_status.layout.time_model_path.read_text(encoding="utf-8")
+            prob_initially = package_status.layout.prob_initially_path.read_text(encoding="utf-8")
+            rules_placeholder = package_status.layout.rules_path.read_text(encoding="utf-8")
+
+            self.assertFalse(package_status.is_ready)
+            self.assertIn("dynamicEntity(bridge_stream, 1).", declarations)
+            self.assertIn("bridge_stream(stream_1).", declarations)
+            self.assertIn("% source: rule:safe_distance (instant)", declarations)
+            self.assertIn("fluent(rule_safe_distance, [bridge_stream], [true]).", declarations)
+            self.assertIn(
+                "groundFluent(rule_safe_distance, rule_safe_distance(Stream)):- bridge_stream(Stream).",
+                declarations,
+            )
+            self.assertIn("['event_description/prob_initially']", loader)
+            self.assertIn("firstTimepoint(0).", time_model)
+            self.assertIn("Tnext is T+1.", time_model)
+            self.assertIn("Tprev is T-1.", time_model)
+            self.assertIn("assertInitialProbabilities:-", prob_initially)
+            self.assertIn(
+                "assertz((0::cached(holdsAt(rule_safe_distance(_Stream)=true))))",
+                prob_initially,
+            )
+            self.assertIn(
+                "assertz((0::cached(holdsAt(group_formation_ok(_Stream)=true))))",
+                prob_initially,
+            )
+            self.assertIn("HUMAN_AUTHORED_REQUIRED", rules_placeholder)
+            self.assertTrue(package_status.errors)
+
+    def test_bridge_does_not_start_until_package_is_complete(self) -> None:
+        with TemporaryDirectory() as tmp_dir:
+            declaration_specs = build_declaration_specs(
+                compiled_rules=(_CompiledRule(name="safe_distance"),),
+                grouped_rules=(),
+                rule_signal="instant",
+            )
+            integration = StlOpiecIntegration(
+                OpiecBridgeConfig(
+                    threshold=0.5,
+                    batch_size=1,
+                    working_memory_size=2,
+                ),
+                package_output_root=tmp_dir,
+                package_name="drone_rules",
+                stream_id="stream-1",
+                declaration_specs=declaration_specs,
+            )
+
+            update = integration.feed_monitor_result(
+                _MonitorResult(
+                    is_ready=True,
+                    sample_index=173,
+                    timestamp_ns=1_730,
+                    rule_evaluations=(
+                        _RuleEvaluation(
+                            name="safe_distance",
+                            instant_robustness=2.0,
+                            window_robustness=1.0,
+                        ),
+                    ),
+                    group_evaluations=(),
+                ),
+                stream_id="stream-1",
+            )
+
+            self.assertIsNone(update)
+            assert integration.get_package_status() is not None
+            self.assertFalse(integration.get_package_status().is_ready)
+
+    def test_prepare_opiec_package_is_ready_after_human_files_are_filled(self) -> None:
+        with TemporaryDirectory() as tmp_dir:
+            declaration_specs = build_declaration_specs(
+                compiled_rules=(_CompiledRule(name="safe_distance"),),
+                grouped_rules=("formation_ok",),
+                rule_signal="instant",
+            )
+            first_status = prepare_opiec_package(
+                output_root=tmp_dir,
+                package_name="drone_rules",
+                stream_id="stream-1",
+                declaration_specs=declaration_specs,
+            )
+            for path in (
+                first_status.layout.rules_path,
+                first_status.layout.hierarchy_path,
+            ):
+                path.write_text("% human-authored\n", encoding="utf-8")
+
+            second_status = prepare_opiec_package(
+                output_root=tmp_dir,
+                package_name="drone_rules",
+                stream_id="stream-1",
+                declaration_specs=declaration_specs,
+            )
+
+            self.assertTrue(second_status.is_ready)
+            self.assertEqual(second_status.errors, ())
 
 
 if __name__ == "__main__":

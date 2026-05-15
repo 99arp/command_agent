@@ -25,6 +25,10 @@
       margin: 0 auto;
       padding: 24px;
     }
+    .stack {
+      display: grid;
+      gap: 20px;
+    }
     .panel {
       background: var(--panel);
       border: 1px solid var(--line);
@@ -63,34 +67,132 @@
       height: auto;
       display: block;
     }
+    .cards {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+      gap: 12px;
+      padding: 16px 20px 0;
+    }
+    .card {
+      border: 1px solid var(--line);
+      border-radius: 14px;
+      padding: 14px 16px;
+      background: #f8fafc;
+    }
+    .eyebrow {
+      color: var(--muted);
+      font-size: 0.78rem;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      margin-bottom: 8px;
+    }
+    .value {
+      font-size: 1.25rem;
+      font-weight: 700;
+    }
+    .status {
+      margin: 16px 20px 0;
+      padding: 10px 12px;
+      border-radius: 12px;
+      background: #e0f2fe;
+      color: #0c4a6e;
+      font-weight: 600;
+    }
+    .section {
+      padding: 16px 20px 20px;
+    }
+    .section-title {
+      font-weight: 700;
+      margin-bottom: 12px;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+    }
+    th, td {
+      text-align: left;
+      padding: 12px 14px;
+      border-bottom: 1px solid #e2e8f0;
+      vertical-align: top;
+      font-size: 0.95rem;
+    }
+    th {
+      color: var(--muted);
+      font-size: 0.82rem;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      background: #f8fafc;
+    }
+    .series-id {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      word-break: break-all;
+    }
+    .probability {
+      min-width: 180px;
+    }
+    .bar {
+      width: 100%;
+      height: 10px;
+      border-radius: 999px;
+      background: #dbeafe;
+      overflow: hidden;
+      margin-top: 6px;
+    }
+    .fill {
+      height: 100%;
+      background: linear-gradient(90deg, #2563eb, #16a34a);
+    }
+    .empty {
+      color: var(--muted);
+    }
   </style>
 </head>
 <body>
   <main>
-    <section class="panel">
-      <div class="header">
-        <div class="title">STL Semantic Graph</div>
-        <div class="meta" id="updatedAt">waiting for first render</div>
-      </div>
-      <div class="canvas">
-        <img id="graph" src="stl_live.svg" alt="STL semantic graph">
-      </div>
-    </section>
+    <div class="stack">
+      <section class="panel">
+        <div class="header">
+          <div class="title">STL Semantic Graph</div>
+          <div class="meta">auto-refresh 1000 ms</div>
+        </div>
+        <div class="canvas">
+          <img src="stl_live.svg?t=1778844991416" alt="STL semantic graph">
+        </div>
+      </section>
+
+      <section class="panel">
+        <div class="header">
+          <div class="title">oPIEC Live Output</div>
+          <div class="meta">sample #147 | timestamp_ns=1778844991377514786 | updated 2026-05-15 13:36:31</div>
+        </div>
+        <div class="status">oPIEC bridge ready</div>
+        <div class="cards">
+          <div class="card">
+            <div class="eyebrow">Sample index</div>
+            <div class="value">147</div>
+          </div>
+          <div class="card">
+            <div class="eyebrow">Timestamp ns</div>
+            <div class="value">1778844991377514786</div>
+          </div>
+          <div class="card">
+            <div class="eyebrow">Current series points</div>
+            <div class="value">11</div>
+          </div>
+          <div class="card">
+            <div class="eyebrow">Tracked interval series</div>
+            <div class="value">11</div>
+          </div>
+        </div>
+        <div class="section">
+          <div class="section-title">Probabilistic points and credible intervals</div>
+          <table><thead><tr><th>Source</th><th>Declaration chain</th><th>Sample</th><th>Probability</th><th>Latest credible interval</th><th>Credible intervals</th></tr></thead><tbody><tr><td>group:distance (window)</td><td class="series-id">group:distance -&gt; group_distance(stream_91db42879afe409ea6853105f045341f)=true -&gt; holdsAt(group_distance(stream_91db42879afe409ea6853105f045341f)=true, T)</td><td>147</td><td class="probability">0.0000<div class="bar"><div class="fill" style="width: 0.00%"></div></div></td><td>none</td><td>none</td></tr><tr><td>group:height (window)</td><td class="series-id">group:height -&gt; group_height(stream_91db42879afe409ea6853105f045341f)=true -&gt; holdsAt(group_height(stream_91db42879afe409ea6853105f045341f)=true, T)</td><td>147</td><td class="probability">0.0000<div class="bar"><div class="fill" style="width: 0.00%"></div></div></td><td>none</td><td>none</td></tr><tr><td>rule:drone1_height_max (instant)</td><td class="series-id">rule:drone1_height_max -&gt; rule_drone1_height_max(stream_91db42879afe409ea6853105f045341f)=true -&gt; holdsAt(rule_drone1_height_max(stream_91db42879afe409ea6853105f045341f)=true, T)</td><td>147</td><td class="probability">1.0000<div class="bar"><div class="fill" style="width: 100.00%"></div></div></td><td>[49, 148]</td><td>[49, 148]</td></tr><tr><td>rule:drone1_height_max_50 (instant)</td><td class="series-id">rule:drone1_height_max_50 -&gt; rule_drone1_height_max_50(stream_91db42879afe409ea6853105f045341f)=true -&gt; holdsAt(rule_drone1_height_max_50(stream_91db42879afe409ea6853105f045341f)=true, T)</td><td>147</td><td class="probability">1.0000<div class="bar"><div class="fill" style="width: 100.00%"></div></div></td><td>[49, 148]</td><td>[49, 148]</td></tr><tr><td>rule:drone1_height_min (instant)</td><td class="series-id">rule:drone1_height_min -&gt; rule_drone1_height_min(stream_91db42879afe409ea6853105f045341f)=true -&gt; holdsAt(rule_drone1_height_min(stream_91db42879afe409ea6853105f045341f)=true, T)</td><td>147</td><td class="probability">0.0000<div class="bar"><div class="fill" style="width: 0.00%"></div></div></td><td>none</td><td>none</td></tr><tr><td>rule:drone1_to_drone2 (instant)</td><td class="series-id">rule:drone1_to_drone2 -&gt; rule_drone1_to_drone2(stream_91db42879afe409ea6853105f045341f)=true -&gt; holdsAt(rule_drone1_to_drone2(stream_91db42879afe409ea6853105f045341f)=true, T)</td><td>147</td><td class="probability">0.0000<div class="bar"><div class="fill" style="width: 0.00%"></div></div></td><td>none</td><td>none</td></tr><tr><td>rule:drone2_height_max (instant)</td><td class="series-id">rule:drone2_height_max -&gt; rule_drone2_height_max(stream_91db42879afe409ea6853105f045341f)=true -&gt; holdsAt(rule_drone2_height_max(stream_91db42879afe409ea6853105f045341f)=true, T)</td><td>147</td><td class="probability">1.0000<div class="bar"><div class="fill" style="width: 100.00%"></div></div></td><td>[49, 148]</td><td>[49, 148]</td></tr><tr><td>rule:drone2_height_max_50 (instant)</td><td class="series-id">rule:drone2_height_max_50 -&gt; rule_drone2_height_max_50(stream_91db42879afe409ea6853105f045341f)=true -&gt; holdsAt(rule_drone2_height_max_50(stream_91db42879afe409ea6853105f045341f)=true, T)</td><td>147</td><td class="probability">1.0000<div class="bar"><div class="fill" style="width: 100.00%"></div></div></td><td>[49, 148]</td><td>[49, 148]</td></tr><tr><td>rule:drone2_height_min (instant)</td><td class="series-id">rule:drone2_height_min -&gt; rule_drone2_height_min(stream_91db42879afe409ea6853105f045341f)=true -&gt; holdsAt(rule_drone2_height_min(stream_91db42879afe409ea6853105f045341f)=true, T)</td><td>147</td><td class="probability">0.0000<div class="bar"><div class="fill" style="width: 0.00%"></div></div></td><td>none</td><td>none</td></tr><tr><td>rule:origin_to_drone1 (instant)</td><td class="series-id">rule:origin_to_drone1 -&gt; rule_origin_to_drone1(stream_91db42879afe409ea6853105f045341f)=true -&gt; holdsAt(rule_origin_to_drone1(stream_91db42879afe409ea6853105f045341f)=true, T)</td><td>147</td><td class="probability">0.0000<div class="bar"><div class="fill" style="width: 0.00%"></div></div></td><td>none</td><td>none</td></tr><tr><td>rule:origin_to_drone2 (instant)</td><td class="series-id">rule:origin_to_drone2 -&gt; rule_origin_to_drone2(stream_91db42879afe409ea6853105f045341f)=true -&gt; holdsAt(rule_origin_to_drone2(stream_91db42879afe409ea6853105f045341f)=true, T)</td><td>147</td><td class="probability">0.0000<div class="bar"><div class="fill" style="width: 0.00%"></div></div></td><td>none</td><td>none</td></tr></tbody></table>
+        </div>
+      </section>
+    </div>
   </main>
   <script>
-    const graph = document.getElementById("graph");
-    const updatedAt = document.getElementById("updatedAt");
-    const refreshMs = 1000;
-    const sourceName = 'stl_live.svg';
-
-    function refreshGraph() {
-      const now = new Date();
-      graph.src = `${sourceName}?t=${Date.now()}`;
-      updatedAt.textContent = `auto-refresh ${refreshMs} ms | ${now.toLocaleString()}`;
-    }
-
-    refreshGraph();
-    window.setInterval(refreshGraph, refreshMs);
+    window.setTimeout(() => window.location.reload(), 1000);
   </script>
 </body>
 </html>

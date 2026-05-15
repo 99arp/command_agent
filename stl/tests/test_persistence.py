@@ -5,6 +5,7 @@ import unittest
 from stl.persistence import (
     AsyncMonitorPersistence,
     EvaluationRunRecord,
+    PersistedOpiecPoint,
     PersistedGroupBelief,
     PersistedRuleBelief,
     PersistedSample,
@@ -19,6 +20,7 @@ class InMemoryBackend:
         self.samples = {}
         self.rule_beliefs = {}
         self.group_beliefs = {}
+        self.opiec_points = {}
 
     def ensure_schema(self) -> None:
         return None
@@ -29,13 +31,15 @@ class InMemoryBackend:
     def upsert_run(self, run: EvaluationRunRecord) -> None:
         self.runs[run.run_id] = run
 
-    def write_batch(self, samples, rule_beliefs, group_beliefs) -> None:
+    def write_batch(self, samples, rule_beliefs, group_beliefs, opiec_points) -> None:
         for sample in samples:
             self.samples[(sample.stream_id, sample.sample_index)] = sample
         for belief in rule_beliefs:
             self.rule_beliefs[(belief.run_id, belief.sample_index, belief.name)] = belief
         for belief in group_beliefs:
             self.group_beliefs[(belief.run_id, belief.sample_index, belief.name)] = belief
+        for point in opiec_points:
+            self.opiec_points[(point.run_id, point.sample_index, point.series_id)] = point
 
     def get_latest_belief(self, run_id: str, name: str):
         return self.get_belief_at(run_id, name, sample_index=2**63 - 1)
@@ -148,6 +152,40 @@ class InMemoryBackend:
         ]
         for sample in sorted(matches, key=lambda sample: sample.sample_index):
             yield sample
+
+    def get_latest_opiec_point(self, run_id: str, series_id: str):
+        matches = [
+            point
+            for point in self.opiec_points.values()
+            if point.run_id == run_id and point.series_id == series_id
+        ]
+        if not matches:
+            return None
+        return sorted(matches, key=lambda point: point.sample_index)[-1]
+
+    def get_opiec_point_series(
+        self,
+        run_id: str,
+        *,
+        series_id=None,
+        source_name=None,
+        start_time_ns=None,
+        end_time_ns=None,
+        start_sample_index=None,
+        end_sample_index=None,
+    ):
+        matches = [
+            point
+            for point in self.opiec_points.values()
+            if point.run_id == run_id
+            and (series_id is None or point.series_id == series_id)
+            and (source_name is None or point.source_name == source_name)
+            and (start_time_ns is None or point.timestamp_ns >= start_time_ns)
+            and (end_time_ns is None or point.timestamp_ns <= end_time_ns)
+            and (start_sample_index is None or point.sample_index >= start_sample_index)
+            and (end_sample_index is None or point.sample_index <= end_sample_index)
+        ]
+        return tuple(sorted(matches, key=lambda point: (point.sample_index, point.series_id)))
 
     @staticmethod
     def _belief_matches(beliefs, run_id: str, name: str, *, timestamp_ns=None, sample_index=None):

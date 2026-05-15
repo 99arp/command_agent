@@ -4,11 +4,12 @@ from dataclasses import dataclass
 from datetime import datetime
 from html import escape
 from pathlib import Path
-from typing import Optional
+from typing import Mapping, Optional
 
 from graphviz import Digraph
 
 from .monitor import CompiledRule, MonitorResult, RuleEvaluation
+from .opiec_integration import OpiecBridgeUpdate
 
 
 @dataclass(frozen=True)
@@ -43,7 +44,11 @@ class STLRuntimeVisualizer:
             html_path=self.output_dir / f"{stem}.html",
             dot_path=self.output_dir / f"{stem}.dot",
         )
-        self._write_html_shell()
+        self._write_html_shell(
+            opiec_update=None,
+            opiec_credible_intervals={},
+            opiec_status_message="waiting for first render",
+        )
 
     def render(
         self,
@@ -51,7 +56,12 @@ class STLRuntimeVisualizer:
         combine_operator: str,
         result: Optional[MonitorResult],
         status_message: Optional[str] = None,
+        *,
+        opiec_update: Optional[OpiecBridgeUpdate] = None,
+        opiec_credible_intervals: Optional[Mapping[str, tuple[tuple[int, int], ...]]] = None,
+        opiec_status_message: Optional[str] = None,
     ) -> VisualizationArtifacts:
+        del combine_operator
         dot = Digraph("stl_runtime")
         dot.attr(rankdir="TB", bgcolor="white", pad="0.35", nodesep="0.35", ranksep="0.55")
         dot.attr(
@@ -120,10 +130,34 @@ class STLRuntimeVisualizer:
 
         self.artifacts.dot_path.write_text(dot.source, encoding="utf-8")
         self.artifacts.svg_path.write_bytes(dot.pipe(format="svg"))
+        self._write_html_shell(
+            opiec_update=opiec_update,
+            opiec_credible_intervals=opiec_credible_intervals or {},
+            opiec_status_message=opiec_status_message,
+        )
         return self.artifacts
 
-    def _write_html_shell(self) -> None:
+    def _write_html_shell(
+        self,
+        *,
+        opiec_update: Optional[OpiecBridgeUpdate],
+        opiec_credible_intervals: Mapping[str, tuple[tuple[int, int], ...]],
+        opiec_status_message: Optional[str],
+    ) -> None:
         svg_name = self.artifacts.svg_path.name
+        opiec_meta = self._opiec_meta(
+            update=opiec_update,
+            status_message=opiec_status_message,
+            timestamp=datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        )
+        opiec_summary = self._opiec_summary(
+            update=opiec_update,
+            credible_intervals=opiec_credible_intervals,
+        )
+        opiec_rows = self._opiec_rows(
+            update=opiec_update,
+            credible_intervals=opiec_credible_intervals,
+        )
         html = f"""<!doctype html>
 <html lang="en">
 <head>
@@ -150,6 +184,10 @@ class STLRuntimeVisualizer:
       max-width: 1400px;
       margin: 0 auto;
       padding: 24px;
+    }}
+    .stack {{
+      display: grid;
+      gap: 20px;
     }}
     .panel {{
       background: var(--panel);
@@ -189,34 +227,132 @@ class STLRuntimeVisualizer:
       height: auto;
       display: block;
     }}
+    .cards {{
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+      gap: 12px;
+      padding: 16px 20px 0;
+    }}
+    .card {{
+      border: 1px solid var(--line);
+      border-radius: 14px;
+      padding: 14px 16px;
+      background: #f8fafc;
+    }}
+    .eyebrow {{
+      color: var(--muted);
+      font-size: 0.78rem;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      margin-bottom: 8px;
+    }}
+    .value {{
+      font-size: 1.25rem;
+      font-weight: 700;
+    }}
+    .status {{
+      margin: 16px 20px 0;
+      padding: 10px 12px;
+      border-radius: 12px;
+      background: #e0f2fe;
+      color: #0c4a6e;
+      font-weight: 600;
+    }}
+    .section {{
+      padding: 16px 20px 20px;
+    }}
+    .section-title {{
+      font-weight: 700;
+      margin-bottom: 12px;
+    }}
+    table {{
+      width: 100%;
+      border-collapse: collapse;
+    }}
+    th, td {{
+      text-align: left;
+      padding: 12px 14px;
+      border-bottom: 1px solid #e2e8f0;
+      vertical-align: top;
+      font-size: 0.95rem;
+    }}
+    th {{
+      color: var(--muted);
+      font-size: 0.82rem;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      background: #f8fafc;
+    }}
+    .series-id {{
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      word-break: break-all;
+    }}
+    .probability {{
+      min-width: 180px;
+    }}
+    .bar {{
+      width: 100%;
+      height: 10px;
+      border-radius: 999px;
+      background: #dbeafe;
+      overflow: hidden;
+      margin-top: 6px;
+    }}
+    .fill {{
+      height: 100%;
+      background: linear-gradient(90deg, #2563eb, #16a34a);
+    }}
+    .empty {{
+      color: var(--muted);
+    }}
   </style>
 </head>
 <body>
   <main>
-    <section class="panel">
-      <div class="header">
-        <div class="title">STL Semantic Graph</div>
-        <div class="meta" id="updatedAt">waiting for first render</div>
-      </div>
-      <div class="canvas">
-        <img id="graph" src="{escape(svg_name)}" alt="STL semantic graph">
-      </div>
-    </section>
+    <div class="stack">
+      <section class="panel">
+        <div class="header">
+          <div class="title">STL Semantic Graph</div>
+          <div class="meta">auto-refresh {self.html_refresh_ms} ms</div>
+        </div>
+        <div class="canvas">
+          <img src="{escape(svg_name)}?t={int(datetime.now().timestamp() * 1000)}" alt="STL semantic graph">
+        </div>
+      </section>
+
+      <section class="panel">
+        <div class="header">
+          <div class="title">oPIEC Live Output</div>
+          <div class="meta">{escape(opiec_meta)}</div>
+        </div>
+        <div class="status">{escape(opiec_status_message or "tracking live bridge output")}</div>
+        <div class="cards">
+          <div class="card">
+            <div class="eyebrow">Sample index</div>
+            <div class="value">{escape(opiec_summary["sample_index"])}</div>
+          </div>
+          <div class="card">
+            <div class="eyebrow">Timestamp ns</div>
+            <div class="value">{escape(opiec_summary["timestamp_ns"])}</div>
+          </div>
+          <div class="card">
+            <div class="eyebrow">Current series points</div>
+            <div class="value">{escape(opiec_summary["point_count"])}</div>
+          </div>
+          <div class="card">
+            <div class="eyebrow">Tracked interval series</div>
+            <div class="value">{escape(opiec_summary["tracked_series"])}</div>
+          </div>
+        </div>
+        <div class="section">
+          <div class="section-title">Probabilistic points and credible intervals</div>
+          {opiec_rows}
+        </div>
+      </section>
+    </div>
   </main>
   <script>
-    const graph = document.getElementById("graph");
-    const updatedAt = document.getElementById("updatedAt");
-    const refreshMs = {self.html_refresh_ms};
-    const sourceName = {svg_name!r};
-
-    function refreshGraph() {{
-      const now = new Date();
-      graph.src = `${{sourceName}}?t=${{Date.now()}}`;
-      updatedAt.textContent = `auto-refresh ${{refreshMs}} ms | ${{now.toLocaleString()}}`;
-    }}
-
-    refreshGraph();
-    window.setInterval(refreshGraph, refreshMs);
+    window.setTimeout(() => window.location.reload(), {self.html_refresh_ms});
   </script>
 </body>
 </html>
@@ -391,3 +527,117 @@ class STLRuntimeVisualizer:
         if group_eval.ok_window:
             return "#86efac"
         return "#fca5a5"
+
+    @staticmethod
+    def _opiec_meta(
+        *,
+        update: Optional[OpiecBridgeUpdate],
+        status_message: Optional[str],
+        timestamp: str,
+    ) -> str:
+        if status_message and update is None:
+            return f"{status_message} | updated {timestamp}"
+        if update is None:
+            return f"waiting for oPIEC bridge data | updated {timestamp}"
+        return (
+            f"sample #{update.sample_index} | "
+            f"timestamp_ns={update.timestamp_ns} | "
+            f"updated {timestamp}"
+        )
+
+    @staticmethod
+    def _opiec_summary(
+        *,
+        update: Optional[OpiecBridgeUpdate],
+        credible_intervals: Mapping[str, tuple[tuple[int, int], ...]],
+    ) -> dict[str, str]:
+        if update is None:
+            return {
+                "sample_index": "waiting",
+                "timestamp_ns": "waiting",
+                "point_count": "0",
+                "tracked_series": str(len(credible_intervals)),
+            }
+        return {
+            "sample_index": str(update.sample_index),
+            "timestamp_ns": str(update.timestamp_ns),
+            "point_count": str(len(update.declaration_records)),
+            "tracked_series": str(len(credible_intervals)),
+        }
+
+    @staticmethod
+    def _opiec_rows(
+        *,
+        update: Optional[OpiecBridgeUpdate],
+        credible_intervals: Mapping[str, tuple[tuple[int, int], ...]],
+    ) -> str:
+        record_by_series = {}
+        if update is not None:
+            record_by_series = {
+                record.series_id: record for record in update.declaration_records
+            }
+
+        series_ids = sorted(set(record_by_series) | set(credible_intervals))
+        if not series_ids:
+            return '<div class="empty">No oPIEC points or credible intervals yet.</div>'
+
+        rows = []
+        for series_id in series_ids:
+            record = record_by_series.get(series_id)
+            intervals = credible_intervals.get(series_id, ())
+            latest_interval = (
+                STLRuntimeVisualizer._format_opiec_interval(intervals[-1])
+                if intervals
+                else "none"
+            )
+            all_intervals = ", ".join(
+                STLRuntimeVisualizer._format_opiec_interval(interval)
+                for interval in intervals
+            ) or "none"
+            sample_index = str(update.sample_index) if update is not None else "waiting"
+            probability_cell = (
+                f'{record.probability:.4f}'
+                f'<div class="bar"><div class="fill" style="width: {record.probability * 100:.2f}%"></div></div>'
+                if record is not None
+                else '<span class="empty">waiting</span>'
+            )
+            declaration_chain = (
+                STLRuntimeVisualizer._format_declaration_chain(record)
+                if record is not None
+                else "waiting"
+            )
+            source_text = (
+                f"{record.source_kind}:{record.source_name} ({record.source_signal})"
+                if record is not None
+                else "waiting"
+            )
+            rows.append(
+                "<tr>"
+                f'<td>{escape(source_text)}</td>'
+                f'<td class="series-id">{escape(declaration_chain)}</td>'
+                f"<td>{escape(sample_index)}</td>"
+                f'<td class="probability">{probability_cell}</td>'
+                f"<td>{escape(latest_interval)}</td>"
+                f"<td>{escape(all_intervals)}</td>"
+                "</tr>"
+            )
+        return (
+            "<table>"
+            "<thead><tr><th>Source</th><th>Declaration chain</th><th>Sample</th><th>Probability</th><th>Latest credible interval</th><th>Credible intervals</th></tr></thead>"
+            f"<tbody>{''.join(rows)}</tbody>"
+            "</table>"
+        )
+
+    @staticmethod
+    def _format_opiec_interval(interval: tuple[int, int]) -> str:
+        return f"[{interval[0]}, {interval[1]}]"
+
+    @staticmethod
+    def _format_declaration_chain(record) -> str:
+        argument_text = ", ".join(record.arguments)
+        fluent_term = f"{record.fluent}({argument_text})={record.value}"
+        return (
+            f"{record.source_kind}:{record.source_name} "
+            f"-> {fluent_term} "
+            f"-> holdsAt({fluent_term}, T)"
+        )

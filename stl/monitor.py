@@ -3,7 +3,6 @@ from __future__ import annotations
 from collections import deque
 from dataclasses import dataclass
 import hashlib
-import json
 import operator
 from functools import reduce
 from pathlib import Path
@@ -582,6 +581,9 @@ class STLDistanceMonitor:
 
     @staticmethod
     def _default_rules_path() -> Path:
+        repo_rules_path = Path(__file__).resolve().parents[1] / "stl_rules" / "drone_rules.yaml"
+        if repo_rules_path.is_file():
+            return repo_rules_path
         return Path(__file__).with_name("stl_rules.yaml")
 
     def _load_rules_text(self) -> str:
@@ -598,7 +600,7 @@ class STLDistanceMonitor:
 
         rules = config.get("rules")
         if not isinstance(rules, list) or not rules:
-            raise ValueError("stl_rules.yaml must contain a non-empty `rules` list.")
+            raise ValueError("The STL rules YAML must contain a non-empty `rules` list.")
 
         defaults = config.get("defaults", {})
         if defaults is None:
@@ -762,20 +764,17 @@ class STLDistanceMonitor:
         return None
 
     def _load_rules_config(self) -> dict:
+        if yaml is None:
+            raise ImportError(
+                "PyYAML is required to parse the STL rules YAML now that the rules file uses full YAML syntax."
+            )
         try:
-            if yaml is not None:
-                config = yaml.safe_load(self.rules_text)
-            else:
-                config = json.loads(self.rules_text)
+            config = yaml.safe_load(self.rules_text)
         except Exception as exc:
-            if yaml is None:
-                raise ValueError(
-                    "stl_rules.yaml must use the JSON-compatible subset of YAML unless PyYAML is installed."
-                ) from exc
-            raise ValueError("Unable to parse stl_rules.yaml.") from exc
+            raise ValueError("Unable to parse the STL rules YAML.") from exc
 
         if not isinstance(config, dict):
-            raise ValueError("stl_rules.yaml must contain a top-level mapping.")
+            raise ValueError("The STL rules YAML must contain a top-level mapping.")
 
         return config
 
@@ -808,7 +807,7 @@ class STLDistanceMonitor:
         if value == "threshold_m":
             return self.threshold_m
         raise ValueError(
-            "Numeric fields in stl_rules.yaml must be numbers or the `threshold_m` reference."
+            "Numeric fields in the STL rules YAML must be numbers or the `threshold_m` reference."
         )
 
     def _resolve_interval(

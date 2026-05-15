@@ -77,6 +77,25 @@ class PersistedGroupBelief:
     ok_window: bool
 
 
+@dataclass(frozen=True)
+class PersistedOpiecPoint:
+    run_id: str
+    sample_index: int
+    timestamp_ns: int
+    source_kind: str
+    source_name: str
+    source_signal: str
+    series_id: str
+    fluent: str
+    arguments: tuple[str, ...]
+    value: str
+    robustness: float
+    probability: float
+    scale: float
+    midpoint: float
+    epsilon: float
+
+
 class MonitorPersistenceBackend(Protocol):
     def ensure_schema(self) -> None:
         ...
@@ -92,6 +111,7 @@ class MonitorPersistenceBackend(Protocol):
         samples: Sequence[PersistedSample],
         rule_beliefs: Sequence[PersistedRuleBelief],
         group_beliefs: Sequence[PersistedGroupBelief],
+        opiec_points: Sequence[PersistedOpiecPoint],
     ) -> None:
         ...
 
@@ -142,6 +162,26 @@ class MonitorPersistenceBackend(Protocol):
         start_sample_index: Optional[int] = None,
         end_sample_index: Optional[int] = None,
     ) -> tuple[PersistedSample, ...]:
+        ...
+
+    def get_latest_opiec_point(
+        self,
+        run_id: str,
+        series_id: str,
+    ) -> Optional[PersistedOpiecPoint]:
+        ...
+
+    def get_opiec_point_series(
+        self,
+        run_id: str,
+        *,
+        series_id: Optional[str] = None,
+        source_name: Optional[str] = None,
+        start_time_ns: Optional[int] = None,
+        end_time_ns: Optional[int] = None,
+        start_sample_index: Optional[int] = None,
+        end_sample_index: Optional[int] = None,
+    ) -> tuple[PersistedOpiecPoint, ...]:
         ...
 
     def iter_samples(
@@ -174,6 +214,12 @@ class MonitorPersistence(Protocol):
     ) -> None:
         ...
 
+    def record_opiec_points(
+        self,
+        points: Sequence[PersistedOpiecPoint],
+    ) -> None:
+        ...
+
     def get_latest_belief(
         self,
         run_id: str,
@@ -221,6 +267,26 @@ class MonitorPersistence(Protocol):
         start_sample_index: Optional[int] = None,
         end_sample_index: Optional[int] = None,
     ) -> tuple[PersistedSample, ...]:
+        ...
+
+    def get_latest_opiec_point(
+        self,
+        run_id: str,
+        series_id: str,
+    ) -> Optional[PersistedOpiecPoint]:
+        ...
+
+    def get_opiec_point_series(
+        self,
+        run_id: str,
+        *,
+        series_id: Optional[str] = None,
+        source_name: Optional[str] = None,
+        start_time_ns: Optional[int] = None,
+        end_time_ns: Optional[int] = None,
+        start_sample_index: Optional[int] = None,
+        end_sample_index: Optional[int] = None,
+    ) -> tuple[PersistedOpiecPoint, ...]:
         ...
 
     def iter_samples(
@@ -273,6 +339,7 @@ class AsyncMonitorPersistence:
             PersistedSample
             | PersistedRuleBelief
             | PersistedGroupBelief
+            | PersistedOpiecPoint
             | _FlushRequest
             | _CloseRequest
         ] = Queue()
@@ -324,6 +391,14 @@ class AsyncMonitorPersistence:
             self._queue.put(rule_belief)
         for group_belief in group_beliefs:
             self._queue.put(group_belief)
+
+    def record_opiec_points(
+        self,
+        points: Sequence[PersistedOpiecPoint],
+    ) -> None:
+        self._raise_if_failed()
+        for point in points:
+            self._queue.put(point)
 
     def get_latest_belief(
         self,
@@ -401,6 +476,36 @@ class AsyncMonitorPersistence:
             end_sample_index=end_sample_index,
         )
 
+    def get_latest_opiec_point(
+        self,
+        run_id: str,
+        series_id: str,
+    ) -> Optional[PersistedOpiecPoint]:
+        self.flush()
+        return self.backend.get_latest_opiec_point(run_id, series_id)
+
+    def get_opiec_point_series(
+        self,
+        run_id: str,
+        *,
+        series_id: Optional[str] = None,
+        source_name: Optional[str] = None,
+        start_time_ns: Optional[int] = None,
+        end_time_ns: Optional[int] = None,
+        start_sample_index: Optional[int] = None,
+        end_sample_index: Optional[int] = None,
+    ) -> tuple[PersistedOpiecPoint, ...]:
+        self.flush()
+        return self.backend.get_opiec_point_series(
+            run_id,
+            series_id=series_id,
+            source_name=source_name,
+            start_time_ns=start_time_ns,
+            end_time_ns=end_time_ns,
+            start_sample_index=start_sample_index,
+            end_sample_index=end_sample_index,
+        )
+
     def iter_samples(
         self,
         stream_id: str,
@@ -461,6 +566,7 @@ class AsyncMonitorPersistence:
         samples: list[PersistedSample] = []
         rule_beliefs: list[PersistedRuleBelief] = []
         group_beliefs: list[PersistedGroupBelief] = []
+        opiec_points: list[PersistedOpiecPoint] = []
         try:
             next_flush_at = time.monotonic() + self.flush_interval_sec
             while True:
@@ -468,7 +574,7 @@ class AsyncMonitorPersistence:
                 try:
                     message = self._queue.get(timeout=timeout)
                 except Empty:
-                    self._flush_batches(samples, rule_beliefs, group_beliefs)
+                    self._flush_batches(samples, rule_beliefs, group_beliefs, opiec_points)
                     next_flush_at = time.monotonic() + self.flush_interval_sec
                     continue
 
@@ -478,22 +584,30 @@ class AsyncMonitorPersistence:
                     rule_beliefs.append(message)
                 elif isinstance(message, PersistedGroupBelief):
                     group_beliefs.append(message)
+                elif isinstance(message, PersistedOpiecPoint):
+                    opiec_points.append(message)
                 elif isinstance(message, _FlushRequest):
                     try:
-                        self._flush_batches(samples, rule_beliefs, group_beliefs)
+                        self._flush_batches(samples, rule_beliefs, group_beliefs, opiec_points)
                     finally:
                         message.done.set()
                     next_flush_at = time.monotonic() + self.flush_interval_sec
                     continue
                 elif isinstance(message, _CloseRequest):
                     try:
-                        self._flush_batches(samples, rule_beliefs, group_beliefs)
+                        self._flush_batches(samples, rule_beliefs, group_beliefs, opiec_points)
                     finally:
                         message.done.set()
                     return
 
-                if len(samples) + len(rule_beliefs) + len(group_beliefs) >= self.batch_size:
-                    self._flush_batches(samples, rule_beliefs, group_beliefs)
+                if (
+                    len(samples)
+                    + len(rule_beliefs)
+                    + len(group_beliefs)
+                    + len(opiec_points)
+                    >= self.batch_size
+                ):
+                    self._flush_batches(samples, rule_beliefs, group_beliefs, opiec_points)
                     next_flush_at = time.monotonic() + self.flush_interval_sec
         except BaseException as exc:  # pragma: no cover - hard to trigger deterministically
             self._set_worker_error(exc)
@@ -503,13 +617,15 @@ class AsyncMonitorPersistence:
         samples: list[PersistedSample],
         rule_beliefs: list[PersistedRuleBelief],
         group_beliefs: list[PersistedGroupBelief],
+        opiec_points: list[PersistedOpiecPoint],
     ) -> None:
-        if not samples and not rule_beliefs and not group_beliefs:
+        if not samples and not rule_beliefs and not group_beliefs and not opiec_points:
             return
-        self.backend.write_batch(samples, rule_beliefs, group_beliefs)
+        self.backend.write_batch(samples, rule_beliefs, group_beliefs, opiec_points)
         samples.clear()
         rule_beliefs.clear()
         group_beliefs.clear()
+        opiec_points.clear()
 
 
 class PostgresMonitorBackend:
@@ -598,6 +714,7 @@ class PostgresMonitorBackend:
         samples: Sequence[PersistedSample],
         rule_beliefs: Sequence[PersistedRuleBelief],
         group_beliefs: Sequence[PersistedGroupBelief],
+        opiec_points: Sequence[PersistedOpiecPoint],
     ) -> None:
         with self._connect() as conn:
             with conn.cursor() as cursor:
@@ -742,6 +859,63 @@ class PostgresMonitorBackend:
                             for belief in group_beliefs
                         ],
                     )
+
+                if opiec_points:
+                    cursor.executemany(
+                        """
+                        insert into opiec_bridge_points (
+                            run_id,
+                            sample_index,
+                            timestamp_ns,
+                            source_kind,
+                            source_name,
+                            source_signal,
+                            series_id,
+                            fluent,
+                            arguments,
+                            value,
+                            robustness,
+                            probability,
+                            scale,
+                            midpoint,
+                            epsilon
+                        )
+                        values (%s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb, %s, %s, %s, %s, %s, %s)
+                        on conflict (run_id, sample_index, series_id) do update
+                        set timestamp_ns = excluded.timestamp_ns,
+                            source_kind = excluded.source_kind,
+                            source_name = excluded.source_name,
+                            source_signal = excluded.source_signal,
+                            fluent = excluded.fluent,
+                            arguments = excluded.arguments,
+                            value = excluded.value,
+                            robustness = excluded.robustness,
+                            probability = excluded.probability,
+                            scale = excluded.scale,
+                            midpoint = excluded.midpoint,
+                            epsilon = excluded.epsilon
+                        """,
+                        [
+                            (
+                                point.run_id,
+                                point.sample_index,
+                                point.timestamp_ns,
+                                point.source_kind,
+                                point.source_name,
+                                point.source_signal,
+                                point.series_id,
+                                point.fluent,
+                                json.dumps(point.arguments),
+                                point.value,
+                                point.robustness,
+                                point.probability,
+                                point.scale,
+                                point.midpoint,
+                                point.epsilon,
+                            )
+                            for point in opiec_points
+                        ],
+                    )
             conn.commit()
 
     def get_latest_belief(
@@ -881,6 +1055,50 @@ class PostgresMonitorBackend:
             )
         )
 
+    def get_latest_opiec_point(
+        self,
+        run_id: str,
+        series_id: str,
+    ) -> Optional[PersistedOpiecPoint]:
+        points = self._fetch_opiec_points(
+            run_id,
+            series_id=series_id,
+            source_name=None,
+            where_clause="",
+            params=(),
+            single=True,
+        )
+        if points is None:
+            return None
+        return points
+
+    def get_opiec_point_series(
+        self,
+        run_id: str,
+        *,
+        series_id: Optional[str] = None,
+        source_name: Optional[str] = None,
+        start_time_ns: Optional[int] = None,
+        end_time_ns: Optional[int] = None,
+        start_sample_index: Optional[int] = None,
+        end_sample_index: Optional[int] = None,
+    ) -> tuple[PersistedOpiecPoint, ...]:
+        where_clause, params = self._range_where_clause(
+            start_time_ns=start_time_ns,
+            end_time_ns=end_time_ns,
+            start_sample_index=start_sample_index,
+            end_sample_index=end_sample_index,
+        )
+        points = self._fetch_opiec_points(
+            run_id,
+            series_id=series_id,
+            source_name=source_name,
+            where_clause=where_clause,
+            params=params,
+            single=False,
+        )
+        return points
+
     def iter_samples(
         self,
         stream_id: str,
@@ -1015,6 +1233,59 @@ class PostgresMonitorBackend:
                 rows = cursor.fetchall()
         return tuple(self._group_belief_from_row(row) for row in rows)
 
+    def _fetch_opiec_points(
+        self,
+        run_id: str,
+        *,
+        series_id: Optional[str],
+        source_name: Optional[str],
+        where_clause: str,
+        params: Sequence[object],
+        single: bool,
+    ) -> Optional[PersistedOpiecPoint] | tuple[PersistedOpiecPoint, ...]:
+        query = """
+            select
+                run_id,
+                sample_index,
+                timestamp_ns,
+                source_kind,
+                source_name,
+                source_signal,
+                series_id,
+                fluent,
+                arguments,
+                value,
+                robustness,
+                probability,
+                scale,
+                midpoint,
+                epsilon
+            from opiec_bridge_points
+            where run_id = %s
+        """
+        query_params: list[object] = [run_id]
+        if series_id is not None:
+            query += " and series_id = %s"
+            query_params.append(series_id)
+        if source_name is not None:
+            query += " and source_name = %s"
+            query_params.append(source_name)
+        if where_clause:
+            query += f" and {where_clause}"
+            query_params.extend(params)
+        query += " order by sample_index desc, series_id asc" if single else " order by sample_index asc, series_id asc"
+        if single:
+            query += " limit 1"
+
+        with self._connect() as conn:
+            with conn.cursor() as cursor:
+                cursor.execute(query, tuple(query_params))
+                if single:
+                    row = cursor.fetchone()
+                    return None if row is None else self._opiec_point_from_row(row)
+                rows = cursor.fetchall()
+        return tuple(self._opiec_point_from_row(row) for row in rows)
+
     @staticmethod
     def _single_bound_where_clause(
         *,
@@ -1096,6 +1367,31 @@ class PostgresMonitorBackend:
             window_robustness=float(row[5]),
             ok_now=bool(row[6]),
             ok_window=bool(row[7]),
+        )
+
+    @staticmethod
+    def _opiec_point_from_row(row: Sequence[object]) -> PersistedOpiecPoint:
+        arguments = row[8]
+        if isinstance(arguments, str):
+            parsed_arguments = json.loads(arguments)
+        else:
+            parsed_arguments = list(arguments)
+        return PersistedOpiecPoint(
+            run_id=str(row[0]),
+            sample_index=int(row[1]),
+            timestamp_ns=int(row[2]),
+            source_kind=str(row[3]),
+            source_name=str(row[4]),
+            source_signal=str(row[5]),
+            series_id=str(row[6]),
+            fluent=str(row[7]),
+            arguments=tuple(str(argument) for argument in parsed_arguments),
+            value=str(row[9]),
+            robustness=float(row[10]),
+            probability=float(row[11]),
+            scale=float(row[12]),
+            midpoint=float(row[13]),
+            epsilon=float(row[14]),
         )
 
     def _connect(self):

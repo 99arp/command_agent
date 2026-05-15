@@ -65,6 +65,25 @@ create table if not exists group_evaluations (
     primary key (run_id, sample_index, name)
 );
 
+create table if not exists opiec_bridge_points (
+    run_id text not null references evaluation_runs (run_id),
+    sample_index bigint not null,
+    timestamp_ns bigint not null,
+    source_kind text not null,
+    source_name text not null,
+    source_signal text not null,
+    series_id text not null,
+    fluent text not null,
+    arguments jsonb not null default '[]'::jsonb,
+    value text not null,
+    robustness double precision not null,
+    probability double precision not null,
+    scale double precision not null,
+    midpoint double precision not null,
+    epsilon double precision not null,
+    primary key (run_id, sample_index, series_id)
+);
+
 create index if not exists idx_monitor_samples_stream_timestamp
     on monitor_samples (stream_id, timestamp_ns desc);
 
@@ -79,3 +98,9 @@ create index if not exists idx_group_evals_run_name_timestamp
 
 create index if not exists idx_group_evals_run_name_step
     on group_evaluations (run_id, name, sample_index desc);
+
+create index if not exists idx_opiec_bridge_run_series_step
+    on opiec_bridge_points (run_id, series_id, sample_index desc);
+
+create index if not exists idx_opiec_bridge_run_source_step
+    on opiec_bridge_points (run_id, source_name, sample_index desc);

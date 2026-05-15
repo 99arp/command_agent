@@ -12,17 +12,19 @@ There is also a root `main.py` shim that forwards to `stl.main.main()`.
 ### STL package
 
 - `stl/monitor.py`: pure STL monitor logic, in-memory history, replay support, and rule loading.
-- `stl/opiec_integration.py`: in-memory STL-to-oPIEC integration wrapper used by the ROS node.
+- `stl/opiec_integration.py`: STL-to-oPIEC integration wrapper used by the ROS node, including generated oPIEC package scaffolding and validation.
 - `stl/persistence.py`: async persistence layer plus the Postgres backend and query helpers.
 - `stl/ros_monitor.py`: ROS2 adapter that owns parameters, subscriptions, sampling, and logging.
-- `stl/visualizer.py`: Graphviz-based live visualization renderer.
+- `stl/visualizer.py`: Graphviz-based live STL renderer with an embedded live oPIEC output panel.
 - `stl/formula.py`: STL formula implementation used by the monitor.
 - `stl/utils.py`: compatibility placeholder for the vendored formula module's relative import. Do not remove casually.
-- `stl/stl_rules.yaml`: declarative rule definitions loaded by the monitor.
+- `stl_rules/drone_rules.yaml`: true YAML rule definitions loaded by the monitor.
 - `stl/sql/stl_monitor_postgres.sql`: Postgres schema for persisted samples and evaluations.
 - `stl/stl_viz/`: generated visualization artifacts.
 - `stl/tests/test_persistence.py`: focused tests for the async persistence layer.
 - `stl/tests/test_opiec_integration.py`: focused tests for the live STL-to-oPIEC integration wrapper.
+- `stl/tests/test_rules_yaml.py`: focused test for the real YAML STL rules file.
+- `stl/tests/test_visualizer.py`: focused tests for the combined live visualization dashboard.
 
 ### oPIEC package
 
@@ -61,7 +63,8 @@ The hot path is the ROS timer callback. Do not add synchronous database I/O, hea
 
 Important behavior:
 
-- Rules are loaded from `stl/stl_rules.yaml`.
+- Rules are loaded from `stl_rules/drone_rules.yaml`.
+- `stl_rules/drone_rules.yaml` now depends on actual YAML parsing via PyYAML rather than the JSON-compatible YAML subset.
 - `sample_index` is the discrete timestep counter.
 - `timestamp_ns` is the external wall-clock or ROS timestamp used for time-based queries.
 - The in-memory history is bounded by `history_limit`.
@@ -111,6 +114,7 @@ Main tables:
 - `monitor_samples`
 - `rule_evaluations`
 - `group_evaluations`
+- `opiec_bridge_points`
 
 Indexes are designed for:
 
@@ -159,6 +163,8 @@ Expected pattern:
 - `opiec_probability_midpoint`
 - `opiec_probability_epsilon`
 - `opiec_verbose`
+- `opiec_output_root`
+- `opiec_package_name`
 
 When Postgres is enabled:
 
@@ -171,6 +177,16 @@ When STL-to-oPIEC bridging is enabled:
 - ready monitor results are converted in memory on the ROS timer path
 - interval state is updated through `opiec.stl_bridge.OnlineOpiecBridge`
 - callers can query the latest bridge points and credible intervals from the node
+- startup first generates `opiec_outputs/drone_rules/` (or the configured package name) with:
+  - generated `loader.pl`
+  - generated `auxiliary/timeModel.pl`
+  - generated `event_description/declarations.pl`
+  - generated `event_description/prob_initially.pl` with `0` defaults for all bridge fluents
+  - human-authored `event_description/rules.pl`
+  - human-authored `event_description/hierarchy.pl`
+- placeholder human-authored files block live oPIEC startup until they are filled in
+- if Postgres persistence is enabled, converted probabilistic points are also saved for audit
+- the live dashboard shows the bridge-side declaration chain from STL source to `holdsAt(...)`
 
 ## Query Semantics
 
@@ -212,8 +228,8 @@ If you change this code, preserve these invariants:
 Current low-cost STL checks:
 
 ```bash
-python3 -m py_compile main.py stl/__init__.py stl/__main__.py stl/main.py stl/formula.py stl/monitor.py stl/opiec_integration.py stl/persistence.py stl/ros_monitor.py stl/utils.py stl/visualizer.py stl/tests/__init__.py stl/tests/test_opiec_integration.py stl/tests/test_persistence.py
-python3 -m unittest -v stl.tests.test_opiec_integration stl.tests.test_persistence
+python3 -m py_compile main.py stl/__init__.py stl/__main__.py stl/main.py stl/formula.py stl/monitor.py stl/opiec_integration.py stl/persistence.py stl/ros_monitor.py stl/utils.py stl/visualizer.py stl/tests/__init__.py stl/tests/test_formula.py stl/tests/test_opiec_audit.py stl/tests/test_opiec_integration.py stl/tests/test_persistence.py stl/tests/test_rules_yaml.py stl/tests/test_visualizer.py
+python3 -m unittest -v stl.tests.test_formula stl.tests.test_opiec_audit stl.tests.test_opiec_integration stl.tests.test_persistence stl.tests.test_rules_yaml stl.tests.test_visualizer
 ```
 
 Current low-cost oPIEC checks:

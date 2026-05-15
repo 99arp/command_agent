@@ -11,7 +11,8 @@ from .visualizer import STLRuntimeVisualizer
 
 def main(args=None):
     rclpy.init(args=args)
-    visualizer = STLRuntimeVisualizer(output_dir=Path(__file__).with_name("stl_viz"))
+    output_dir = Path(__file__).with_name("stl_viz")
+    visualizer = STLRuntimeVisualizer(output_dir=output_dir)
     node = STLCGDistanceMonitor(
         monitor_factory=STLDistanceMonitor,
         visualizer=visualizer,
