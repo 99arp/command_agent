@@ -3,8 +3,8 @@ digraph stl_runtime {
 	node [color="#334155" fillcolor="#f8fafc" fontname=Helvetica fontsize=11 margin="0.16,0.10" shape=box style="rounded,filled"]
 	edge [arrowsize=0.7 color="#64748b" penwidth=1.3]
 	fontname="Helvetica-Bold" fontsize=18 label="STL Live Graph
-sample #20429
-updated 2026-05-15 14:34:31" labelloc=t
+sample #2839
+updated 2026-05-15 14:55:35" labelloc=t
 	group_distance [label="DISTANCE
 rules=3
 rho_window=20.93
@@ -12,9 +12,9 @@ ok_now=True
 ok_window=True" fillcolor="#86efac"]
 	group_height [label="HEIGHT
 rules=6
-rho_window=-15.00
+rho_window=5.00
 ok_now=True
-ok_window=False" fillcolor="#fca5a5"]
+ok_window=True" fillcolor="#86efac"]
 	entity_origin [label="signal
 origin" fillcolor="#dbeafe"]
 	entity_drone1 [label="signal
@@ -88,8 +88,8 @@ rho_now=5.00
 ok_now=True" fillcolor="#fde68a"]
 	temporal_drone1_height_max [label="drone1 height < 20 m
 always[0,49]
-rho_window=-15.00
-ok_window=False" fillcolor="#fca5a5"]
+rho_window=5.00
+ok_window=True" fillcolor="#93c5fd"]
 	entity_drone1 -> metric_drone1_height_max
 	metric_drone1_height_max -> predicate_drone1_height_max
 	predicate_drone1_height_max -> temporal_drone1_height_max
@@ -116,8 +116,8 @@ rho_now=5.00
 ok_now=True" fillcolor="#fde68a"]
 	temporal_drone2_height_max [label="drone2 height < 20 m
 always[0,49]
-rho_window=-15.00
-ok_window=False" fillcolor="#fca5a5"]
+rho_window=5.00
+ok_window=True" fillcolor="#93c5fd"]
 	entity_drone2 -> metric_drone2_height_max
 	metric_drone2_height_max -> predicate_drone2_height_max
 	predicate_drone2_height_max -> temporal_drone2_height_max
@@ -130,7 +130,7 @@ rho_now=35.00
 ok_now=True" fillcolor="#fde68a"]
 	temporal_drone1_height_max_50 [label="drone1 height < 50 m
 always[0,49]
-rho_window=15.00
+rho_window=35.00
 ok_window=True" fillcolor="#93c5fd"]
 	entity_drone1 -> metric_drone1_height_max_50
 	metric_drone1_height_max_50 -> predicate_drone1_height_max_50
@@ -144,7 +144,7 @@ rho_now=35.00
 ok_now=True" fillcolor="#fde68a"]
 	temporal_drone2_height_max_50 [label="drone2 height < 50 m
 always[0,49]
-rho_window=15.00
+rho_window=35.00
 ok_window=True" fillcolor="#93c5fd"]
 	entity_drone2 -> metric_drone2_height_max_50
 	metric_drone2_height_max_50 -> predicate_drone2_height_max_50

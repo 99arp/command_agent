@@ -17,6 +17,10 @@ class _RuleEvaluation:
     name: str
     instant_robustness: float
     window_robustness: float
+    current_value: float | None = None
+    threshold: float | None = None
+    op: str | None = None
+    label: str | None = None
 
 
 @dataclass(frozen=True)
@@ -149,6 +153,8 @@ class StlOpiecIntegrationTests(unittest.TestCase):
             loader = package_status.layout.loader_path.read_text(encoding="utf-8")
             time_model = package_status.layout.time_model_path.read_text(encoding="utf-8")
             prob_initially = package_status.layout.prob_initially_path.read_text(encoding="utf-8")
+            query_facts = package_status.layout.query_facts_path.read_text(encoding="utf-8")
+            query_rules = package_status.layout.query_rules_path.read_text(encoding="utf-8")
             rules_placeholder = package_status.layout.rules_path.read_text(encoding="utf-8")
 
             self.assertFalse(package_status.is_ready)
@@ -167,10 +173,16 @@ class StlOpiecIntegrationTests(unittest.TestCase):
                 declarations,
             )
             self.assertIn("['event_description/prob_initially']", loader)
+            self.assertIn("['event_description/query_facts']", loader)
+            self.assertIn("['event_description/query_rules']", loader)
             self.assertIn("firstTimepoint(0).", time_model)
             self.assertIn("Tnext is T+1.", time_model)
             self.assertIn("Tprev is T-1.", time_model)
             self.assertIn("assertInitialProbabilities:-", prob_initially)
+            self.assertIn(":- dynamic bridge_point/11.", query_facts)
+            self.assertIn("bridge_source('rule', 'safe_distance', 'instant', 'rule_safe_distance').", query_facts)
+            self.assertIn("satisfied_at(Source, T):-", query_rules)
+            self.assertIn("group_failure_cause(Group, T, Rule):-", query_rules)
             self.assertIn(
                 "assertz((0::cached(holdsAt(rule_safe_distance(_Stream)=true))))",
                 prob_initially,
@@ -250,6 +262,136 @@ class StlOpiecIntegrationTests(unittest.TestCase):
 
             self.assertTrue(second_status.is_ready)
             self.assertEqual(second_status.errors, ())
+
+    def test_query_framework_tracks_rule_and_group_failures(self) -> None:
+        declaration_specs = build_declaration_specs(
+            compiled_rules=(
+                _CompiledRule(name="safe_distance"),
+                _CompiledRule(name="safe_height"),
+            ),
+            grouped_rules={
+                "safety": (
+                    _CompiledRule(name="safe_distance"),
+                    _CompiledRule(name="safe_height"),
+                )
+            },
+            rule_signal="instant",
+        )
+        integration = StlOpiecIntegration(
+            OpiecBridgeConfig(
+                threshold=0.5,
+                batch_size=1,
+                working_memory_size=2,
+            ),
+            declaration_specs=declaration_specs,
+        )
+
+        integration.feed_monitor_result(
+            _MonitorResult(
+                is_ready=True,
+                sample_index=173,
+                timestamp_ns=1_730,
+                rule_evaluations=(
+                    _RuleEvaluation(
+                        name="safe_distance",
+                        instant_robustness=2.0,
+                        window_robustness=1.0,
+                        current_value=12.0,
+                        threshold=10.0,
+                        op=">",
+                        label="safe distance",
+                    ),
+                    _RuleEvaluation(
+                        name="safe_height",
+                        instant_robustness=-0.5,
+                        window_robustness=-0.5,
+                        current_value=9.5,
+                        threshold=10.0,
+                        op=">",
+                        label="safe height",
+                    ),
+                ),
+                group_evaluations=(
+                    _GroupEvaluation(
+                        name="safety",
+                        window_robustness=-0.5,
+                    ),
+                ),
+            ),
+            stream_id="stream-1",
+        )
+
+        integration.feed_monitor_result(
+            _MonitorResult(
+                is_ready=True,
+                sample_index=174,
+                timestamp_ns=1_740,
+                rule_evaluations=(
+                    _RuleEvaluation(
+                        name="safe_distance",
+                        instant_robustness=2.0,
+                        window_robustness=1.0,
+                        current_value=12.0,
+                        threshold=10.0,
+                        op=">",
+                    ),
+                    _RuleEvaluation(
+                        name="safe_height",
+                        instant_robustness=1.0,
+                        window_robustness=1.0,
+                        current_value=11.0,
+                        threshold=10.0,
+                        op=">",
+                    ),
+                ),
+                group_evaluations=(
+                    _GroupEvaluation(
+                        name="safety",
+                        window_robustness=1.0,
+                    ),
+                ),
+            ),
+            stream_id="stream-1",
+        )
+
+        safe_height_records = integration.get_query_records("safe_height")
+        self.assertEqual(len(safe_height_records), 2)
+        self.assertFalse(safe_height_records[0].is_satisfied)
+        self.assertTrue(safe_height_records[1].is_satisfied)
+
+        safety_intervals = integration.get_satisfaction_intervals("safety")
+        self.assertEqual(
+            [(interval.start_sample_index, interval.end_sample_index, interval.is_satisfied) for interval in safety_intervals],
+            [(173, 173, False), (174, 174, True)],
+        )
+        self.assertEqual(
+            integration.get_credible_intervals_for_source("safe_height"),
+            ((173, 175),),
+        )
+
+        safe_height_explanation = integration.explain_source_range(
+            "safe_height",
+            start_sample_index=173,
+            end_sample_index=174,
+        )
+        assert safe_height_explanation is not None
+        self.assertEqual(len(safe_height_explanation.failure_causes), 1)
+        self.assertIn(
+            "value 9.5 > 10 was not satisfied",
+            safe_height_explanation.failure_causes[0].reason,
+        )
+
+        group_failure = integration.explain_group_failure("safety", sample_index=173)
+        assert group_failure is not None
+        self.assertEqual(group_failure.group_record.source_name, "safety")
+        self.assertEqual(
+            [cause.source_name for cause in group_failure.causes],
+            ["safe_height"],
+        )
+        self.assertEqual(
+            group_failure.causes[0].dependent_sources,
+            (),
+        )
 
 
 if __name__ == "__main__":

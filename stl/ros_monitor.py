@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from dataclasses import asdict, is_dataclass
+import json
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -7,6 +9,7 @@ import jax.numpy as jnp
 from geometry_msgs.msg import PoseStamped
 from opiec.stl_bridge import ProbabilisticPoint
 from rclpy.node import Node
+from std_srvs.srv import Trigger
 
 from .monitor import (
     DistanceMonitor,
@@ -60,6 +63,12 @@ class STLCGDistanceMonitor(Node):
         self.declare_parameter("opiec_verbose", False)
         self.declare_parameter("opiec_output_root", str(Path(__file__).resolve().parents[1] / "opiec_outputs"))
         self.declare_parameter("opiec_package_name", "drone_rules")
+        self.declare_parameter("opiec_query_source_name", "")
+        self.declare_parameter("opiec_query_group_name", "")
+        self.declare_parameter("opiec_query_start_sample_index", -1)
+        self.declare_parameter("opiec_query_end_sample_index", -1)
+        self.declare_parameter("opiec_query_sample_index", -1)
+        self.declare_parameter("opiec_query_is_satisfied_filter", "all")
 
         self.threshold_m = float(self.get_parameter("threshold_m").value)
         self.window_sec = float(self.get_parameter("window_sec").value)
@@ -175,6 +184,31 @@ class STLCGDistanceMonitor(Node):
             10,
         )
         self.sample_timer = self.create_timer(self.sample_period_sec, self.sample_and_monitor)
+        self.opiec_query_records_service = self.create_service(
+            Trigger,
+            "~/opiec_query_records",
+            self._handle_opiec_query_records_service,
+        )
+        self.opiec_satisfaction_intervals_service = self.create_service(
+            Trigger,
+            "~/opiec_satisfaction_intervals",
+            self._handle_opiec_satisfaction_intervals_service,
+        )
+        self.opiec_credible_intervals_service = self.create_service(
+            Trigger,
+            "~/opiec_credible_intervals_for_source",
+            self._handle_opiec_credible_intervals_for_source_service,
+        )
+        self.opiec_explain_source_range_service = self.create_service(
+            Trigger,
+            "~/opiec_explain_source_range",
+            self._handle_opiec_explain_source_range_service,
+        )
+        self.opiec_explain_group_failure_service = self.create_service(
+            Trigger,
+            "~/opiec_explain_group_failure",
+            self._handle_opiec_explain_group_failure_service,
+        )
 
         self.get_logger().info("STLCG++ / STLJAX distance monitor started.")
         self.get_logger().info(f"threshold_m={self.threshold_m}")
@@ -183,6 +217,7 @@ class STLCGDistanceMonitor(Node):
         self.get_logger().info(f"window_steps={self.window_steps}")
         self.get_logger().info(f"stream_id={self.monitor.stream_id}")
         self.get_logger().info(f"run_id={self.monitor.run_id}")
+        self.get_logger().info("opiec_query_services=true")
         if self.persistence is not None:
             self.get_logger().info(
                 "postgres_persistence=true "
@@ -420,6 +455,14 @@ class STLCGDistanceMonitor(Node):
             return ()
         return self.opiec_integration.get_credible_intervals(series_id)
 
+    def get_opiec_credible_intervals_for_source(
+        self,
+        source_name: str,
+    ) -> tuple[tuple[int, int], ...]:
+        if self.opiec_integration is None:
+            return ()
+        return self.opiec_integration.get_credible_intervals_for_source(source_name)
+
     def get_all_opiec_credible_intervals(self) -> dict[str, tuple[tuple[int, int], ...]]:
         if self.opiec_integration is None:
             return {}
@@ -429,6 +472,66 @@ class STLCGDistanceMonitor(Node):
         if self.opiec_integration is None:
             return ()
         return self.opiec_integration.get_declaration_records()
+
+    def get_opiec_query_records(
+        self,
+        source_name: str,
+        *,
+        start_sample_index: Optional[int] = None,
+        end_sample_index: Optional[int] = None,
+    ):
+        if self.opiec_integration is None:
+            return ()
+        return self.opiec_integration.get_query_records(
+            source_name,
+            start_sample_index=start_sample_index,
+            end_sample_index=end_sample_index,
+        )
+
+    def get_opiec_satisfaction_intervals(
+        self,
+        source_name: str,
+        *,
+        start_sample_index: Optional[int] = None,
+        end_sample_index: Optional[int] = None,
+        is_satisfied: Optional[bool] = None,
+    ):
+        if self.opiec_integration is None:
+            return ()
+        return self.opiec_integration.get_satisfaction_intervals(
+            source_name,
+            start_sample_index=start_sample_index,
+            end_sample_index=end_sample_index,
+            is_satisfied=is_satisfied,
+        )
+
+    def explain_opiec_source_range(
+        self,
+        source_name: str,
+        *,
+        start_sample_index: int,
+        end_sample_index: int,
+    ):
+        if self.opiec_integration is None:
+            return None
+        return self.opiec_integration.explain_source_range(
+            source_name,
+            start_sample_index=start_sample_index,
+            end_sample_index=end_sample_index,
+        )
+
+    def explain_opiec_group_failure(
+        self,
+        group_name: str,
+        *,
+        sample_index: int,
+    ):
+        if self.opiec_integration is None:
+            return None
+        return self.opiec_integration.explain_group_failure(
+            group_name,
+            sample_index=sample_index,
+        )
 
     def get_opiec_package_status(self):
         return self.opiec_package_status
@@ -478,6 +581,269 @@ class STLCGDistanceMonitor(Node):
         if collecting_message is not None:
             return collecting_message
         return "oPIEC bridge ready"
+
+    def _handle_opiec_query_records_service(
+        self,
+        _request: Trigger.Request,
+        response: Trigger.Response,
+    ) -> Trigger.Response:
+        source_name = self._required_query_string_parameter(
+            "opiec_query_source_name",
+            response,
+            label="source name",
+        )
+        if source_name is None:
+            return response
+        if not self._ensure_opiec_query_available(response):
+            return response
+        is_satisfied_valid, is_satisfied = self._query_is_satisfied_filter(response)
+        if not is_satisfied_valid:
+            return response
+
+        payload = {
+            "run_id": self.monitor.run_id,
+            "stream_id": self.monitor.stream_id,
+            "source_name": source_name,
+            "records": self.get_opiec_query_records(
+                source_name,
+                start_sample_index=self._optional_query_int_parameter(
+                    "opiec_query_start_sample_index"
+                ),
+                end_sample_index=self._optional_query_int_parameter(
+                    "opiec_query_end_sample_index"
+                ),
+            ),
+        }
+        return self._set_json_response(response, payload)
+
+    def _handle_opiec_satisfaction_intervals_service(
+        self,
+        _request: Trigger.Request,
+        response: Trigger.Response,
+    ) -> Trigger.Response:
+        source_name = self._required_query_string_parameter(
+            "opiec_query_source_name",
+            response,
+            label="source name",
+        )
+        if source_name is None:
+            return response
+        if not self._ensure_opiec_query_available(response):
+            return response
+
+        payload = {
+            "run_id": self.monitor.run_id,
+            "stream_id": self.monitor.stream_id,
+            "source_name": source_name,
+            "intervals": self.get_opiec_satisfaction_intervals(
+                source_name,
+                start_sample_index=self._optional_query_int_parameter(
+                    "opiec_query_start_sample_index"
+                ),
+                end_sample_index=self._optional_query_int_parameter(
+                    "opiec_query_end_sample_index"
+                ),
+                is_satisfied=is_satisfied,
+            ),
+        }
+        return self._set_json_response(response, payload)
+
+    def _handle_opiec_credible_intervals_for_source_service(
+        self,
+        _request: Trigger.Request,
+        response: Trigger.Response,
+    ) -> Trigger.Response:
+        source_name = self._required_query_string_parameter(
+            "opiec_query_source_name",
+            response,
+            label="source name",
+        )
+        if source_name is None:
+            return response
+        if not self._ensure_opiec_query_available(response):
+            return response
+
+        payload = {
+            "run_id": self.monitor.run_id,
+            "stream_id": self.monitor.stream_id,
+            "source_name": source_name,
+            "credible_intervals": self.get_opiec_credible_intervals_for_source(source_name),
+        }
+        return self._set_json_response(response, payload)
+
+    def _handle_opiec_explain_source_range_service(
+        self,
+        _request: Trigger.Request,
+        response: Trigger.Response,
+    ) -> Trigger.Response:
+        source_name = self._required_query_string_parameter(
+            "opiec_query_source_name",
+            response,
+            label="source name",
+        )
+        if source_name is None:
+            return response
+        if not self._ensure_opiec_query_available(response):
+            return response
+
+        start_sample_index = self._required_non_negative_query_int_parameter(
+            "opiec_query_start_sample_index",
+            response,
+            label="start sample index",
+        )
+        if start_sample_index is None:
+            return response
+        end_sample_index = self._required_non_negative_query_int_parameter(
+            "opiec_query_end_sample_index",
+            response,
+            label="end sample index",
+        )
+        if end_sample_index is None:
+            return response
+
+        explanation = self.explain_opiec_source_range(
+            source_name,
+            start_sample_index=start_sample_index,
+            end_sample_index=end_sample_index,
+        )
+        if explanation is None:
+            response.success = False
+            response.message = (
+                f'No oPIEC source-range explanation available for "{source_name}" '
+                f"in [{start_sample_index}, {end_sample_index}]"
+            )
+            return response
+        return self._set_json_response(
+            response,
+            {
+                "run_id": self.monitor.run_id,
+                "stream_id": self.monitor.stream_id,
+                "explanation": explanation,
+            },
+        )
+
+    def _handle_opiec_explain_group_failure_service(
+        self,
+        _request: Trigger.Request,
+        response: Trigger.Response,
+    ) -> Trigger.Response:
+        group_name = self._required_query_string_parameter(
+            "opiec_query_group_name",
+            response,
+            label="group name",
+        )
+        if group_name is None:
+            return response
+        if not self._ensure_opiec_query_available(response):
+            return response
+
+        sample_index = self._required_non_negative_query_int_parameter(
+            "opiec_query_sample_index",
+            response,
+            label="sample index",
+        )
+        if sample_index is None:
+            return response
+
+        explanation = self.explain_opiec_group_failure(
+            group_name,
+            sample_index=sample_index,
+        )
+        if explanation is None:
+            response.success = False
+            response.message = (
+                f'No oPIEC group-failure explanation available for "{group_name}" '
+                f"at sample_index={sample_index}"
+            )
+            return response
+        return self._set_json_response(
+            response,
+            {
+                "run_id": self.monitor.run_id,
+                "stream_id": self.monitor.stream_id,
+                "explanation": explanation,
+            },
+        )
+
+    def _ensure_opiec_query_available(self, response: Trigger.Response) -> bool:
+        if self.opiec_integration is None:
+            response.success = False
+            response.message = "oPIEC bridge is disabled"
+            return False
+        return True
+
+    def _required_query_string_parameter(
+        self,
+        parameter_name: str,
+        response: Trigger.Response,
+        *,
+        label: str,
+    ) -> str | None:
+        value = str(self.get_parameter(parameter_name).value).strip()
+        if value:
+            return value
+        response.success = False
+        response.message = f'Set ROS parameter "{parameter_name}" to the {label} before calling this service'
+        return None
+
+    def _optional_query_int_parameter(self, parameter_name: str) -> Optional[int]:
+        value = int(self.get_parameter(parameter_name).value)
+        return None if value < 0 else value
+
+    def _required_non_negative_query_int_parameter(
+        self,
+        parameter_name: str,
+        response: Trigger.Response,
+        *,
+        label: str,
+    ) -> int | None:
+        value = int(self.get_parameter(parameter_name).value)
+        if value >= 0:
+            return value
+        response.success = False
+        response.message = f'Set ROS parameter "{parameter_name}" to a non-negative {label} before calling this service'
+        return None
+
+    def _query_is_satisfied_filter(
+        self,
+        response: Trigger.Response,
+    ) -> tuple[bool, Optional[bool]]:
+        raw_value = str(self.get_parameter("opiec_query_is_satisfied_filter").value).strip().lower()
+        if raw_value in {"", "all"}:
+            return True, None
+        if raw_value in {"true", "satisfied", "yes", "1"}:
+            return True, True
+        if raw_value in {"false", "unsatisfied", "no", "0"}:
+            return True, False
+        response.success = False
+        response.message = (
+            'ROS parameter "opiec_query_is_satisfied_filter" must be one of: '
+            "all, true, false"
+        )
+        return False, None
+
+    def _set_json_response(
+        self,
+        response: Trigger.Response,
+        payload: object,
+    ) -> Trigger.Response:
+        response.success = True
+        response.message = json.dumps(
+            self._json_ready(payload),
+            indent=2,
+            sort_keys=True,
+        )
+        return response
+
+    @classmethod
+    def _json_ready(cls, value: object) -> object:
+        if is_dataclass(value):
+            return {key: cls._json_ready(item) for key, item in asdict(value).items()}
+        if isinstance(value, dict):
+            return {str(key): cls._json_ready(item) for key, item in value.items()}
+        if isinstance(value, (list, tuple)):
+            return [cls._json_ready(item) for item in value]
+        return value
 
     def destroy_node(self):
         self.monitor.close()

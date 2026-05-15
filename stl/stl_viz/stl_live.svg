@@ -10,8 +10,8 @@
 <title>stl_runtime</title>
 <polygon fill="white" stroke="transparent" points="-25.2,25.2 -25.2,-527.2 1490.2,-527.2 1490.2,25.2 -25.2,25.2"/>
 <text text-anchor="middle" x="732.5" y="-483.6" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="18.00">STL Live Graph</text>
-<text text-anchor="middle" x="732.5" y="-463.6" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="18.00">sample #20429</text>
-<text text-anchor="middle" x="732.5" y="-443.6" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="18.00">updated 2026&#45;05&#45;15 14:34:31</text>
+<text text-anchor="middle" x="732.5" y="-463.6" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="18.00">sample #2839</text>
+<text text-anchor="middle" x="732.5" y="-443.6" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="18.00">updated 2026&#45;05&#45;15 14:55:35</text>
 <!-- group_distance -->
 <g id="node1" class="node">
 <title>group_distance</title>
@@ -25,12 +25,12 @@
 <!-- group_height -->
 <g id="node2" class="node">
 <title>group_height</title>
-<path fill="#fca5a5" stroke="#334155" d="M941,-74C941,-74 832,-74 832,-74 826,-74 820,-68 820,-62 820,-62 820,-12 820,-12 820,-6 826,0 832,0 832,0 941,0 941,0 947,0 953,-6 953,-12 953,-12 953,-62 953,-62 953,-68 947,-74 941,-74"/>
+<path fill="#86efac" stroke="#334155" d="M935.5,-74C935.5,-74 837.5,-74 837.5,-74 831.5,-74 825.5,-68 825.5,-62 825.5,-62 825.5,-12 825.5,-12 825.5,-6 831.5,0 837.5,0 837.5,0 935.5,0 935.5,0 941.5,0 947.5,-6 947.5,-12 947.5,-12 947.5,-62 947.5,-62 947.5,-68 941.5,-74 935.5,-74"/>
 <text text-anchor="middle" x="886.5" y="-58.2" font-family="Helvetica,sans-Serif" font-size="11.00">HEIGHT</text>
 <text text-anchor="middle" x="886.5" y="-46.2" font-family="Helvetica,sans-Serif" font-size="11.00">rules=6</text>
-<text text-anchor="middle" x="886.5" y="-34.2" font-family="Helvetica,sans-Serif" font-size="11.00">rho_window=&#45;15.00</text>
+<text text-anchor="middle" x="886.5" y="-34.2" font-family="Helvetica,sans-Serif" font-size="11.00">rho_window=5.00</text>
 <text text-anchor="middle" x="886.5" y="-22.2" font-family="Helvetica,sans-Serif" font-size="11.00">ok_now=True</text>
-<text text-anchor="middle" x="886.5" y="-10.2" font-family="Helvetica,sans-Serif" font-size="11.00">ok_window=False</text>
+<text text-anchor="middle" x="886.5" y="-10.2" font-family="Helvetica,sans-Serif" font-size="11.00">ok_window=True</text>
 </g>
 <!-- entity_origin -->
 <g id="node3" class="node">
@@ -354,11 +354,11 @@
 <!-- temporal_drone1_height_max -->
 <g id="node20" class="node">
 <title>temporal_drone1_height_max</title>
-<path fill="#fca5a5" stroke="#334155" d="M1453,-176C1453,-176 1332,-176 1332,-176 1326,-176 1320,-170 1320,-164 1320,-164 1320,-126 1320,-126 1320,-120 1326,-114 1332,-114 1332,-114 1453,-114 1453,-114 1459,-114 1465,-120 1465,-126 1465,-126 1465,-164 1465,-164 1465,-170 1459,-176 1453,-176"/>
+<path fill="#93c5fd" stroke="#334155" d="M1453,-176C1453,-176 1332,-176 1332,-176 1326,-176 1320,-170 1320,-164 1320,-164 1320,-126 1320,-126 1320,-120 1326,-114 1332,-114 1332,-114 1453,-114 1453,-114 1459,-114 1465,-120 1465,-126 1465,-126 1465,-164 1465,-164 1465,-170 1459,-176 1453,-176"/>
 <text text-anchor="middle" x="1392.5" y="-160.2" font-family="Helvetica,sans-Serif" font-size="11.00">drone1 height &lt; 20 m</text>
 <text text-anchor="middle" x="1392.5" y="-148.2" font-family="Helvetica,sans-Serif" font-size="11.00">always[0,49]</text>
-<text text-anchor="middle" x="1392.5" y="-136.2" font-family="Helvetica,sans-Serif" font-size="11.00">rho_window=&#45;15.00</text>
-<text text-anchor="middle" x="1392.5" y="-124.2" font-family="Helvetica,sans-Serif" font-size="11.00">ok_window=False</text>
+<text text-anchor="middle" x="1392.5" y="-136.2" font-family="Helvetica,sans-Serif" font-size="11.00">rho_window=5.00</text>
+<text text-anchor="middle" x="1392.5" y="-124.2" font-family="Helvetica,sans-Serif" font-size="11.00">ok_window=True</text>
 </g>
 <!-- predicate_drone1_height_max&#45;&gt;temporal_drone1_height_max -->
 <g id="edge22" class="edge">
@@ -369,8 +369,8 @@
 <!-- temporal_drone1_height_max&#45;&gt;group_height -->
 <g id="edge23" class="edge">
 <title>temporal_drone1_height_max&#45;&gt;group_height</title>
-<path fill="none" stroke="#64748b" stroke-width="1.3" d="M1319.94,-117.53C1315.75,-116.27 1311.58,-115.08 1307.5,-114 1187.56,-82.23 1044.88,-59.56 960.22,-47.64"/>
-<polygon fill="#64748b" stroke="#64748b" stroke-width="1.3" points="960.49,-45.21 953.21,-46.66 959.81,-50.06 960.49,-45.21"/>
+<path fill="none" stroke="#64748b" stroke-width="1.3" d="M1319.94,-117.53C1315.75,-116.27 1311.58,-115.08 1307.5,-114 1185.07,-81.57 1038.94,-58.62 955.01,-46.91"/>
+<polygon fill="#64748b" stroke="#64748b" stroke-width="1.3" points="955.1,-44.45 947.83,-45.92 954.43,-49.31 955.1,-44.45"/>
 </g>
 <!-- predicate_drone2_height_min -->
 <g id="node22" class="node">
@@ -404,8 +404,8 @@
 <!-- temporal_drone2_height_min&#45;&gt;group_height -->
 <g id="edge27" class="edge">
 <title>temporal_drone2_height_min&#45;&gt;group_height</title>
-<path fill="none" stroke="#64748b" stroke-width="1.3" d="M453.06,-117.53C457.25,-116.27 461.42,-115.08 465.5,-114 585.44,-82.23 728.12,-59.56 812.78,-47.64"/>
-<polygon fill="#64748b" stroke="#64748b" stroke-width="1.3" points="813.19,-50.06 819.79,-46.66 812.51,-45.21 813.19,-50.06"/>
+<path fill="none" stroke="#64748b" stroke-width="1.3" d="M453.06,-117.53C457.25,-116.27 461.42,-115.08 465.5,-114 587.93,-81.57 734.06,-58.62 817.99,-46.91"/>
+<polygon fill="#64748b" stroke="#64748b" stroke-width="1.3" points="818.57,-49.31 825.17,-45.92 817.9,-44.45 818.57,-49.31"/>
 </g>
 <!-- predicate_drone2_height_max -->
 <g id="node25" class="node">
@@ -424,11 +424,11 @@
 <!-- temporal_drone2_height_max -->
 <g id="node26" class="node">
 <title>temporal_drone2_height_max</title>
-<path fill="#fca5a5" stroke="#334155" d="M611,-176C611,-176 490,-176 490,-176 484,-176 478,-170 478,-164 478,-164 478,-126 478,-126 478,-120 484,-114 490,-114 490,-114 611,-114 611,-114 617,-114 623,-120 623,-126 623,-126 623,-164 623,-164 623,-170 617,-176 611,-176"/>
+<path fill="#93c5fd" stroke="#334155" d="M611,-176C611,-176 490,-176 490,-176 484,-176 478,-170 478,-164 478,-164 478,-126 478,-126 478,-120 484,-114 490,-114 490,-114 611,-114 611,-114 617,-114 623,-120 623,-126 623,-126 623,-164 623,-164 623,-170 617,-176 611,-176"/>
 <text text-anchor="middle" x="550.5" y="-160.2" font-family="Helvetica,sans-Serif" font-size="11.00">drone2 height &lt; 20 m</text>
 <text text-anchor="middle" x="550.5" y="-148.2" font-family="Helvetica,sans-Serif" font-size="11.00">always[0,49]</text>
-<text text-anchor="middle" x="550.5" y="-136.2" font-family="Helvetica,sans-Serif" font-size="11.00">rho_window=&#45;15.00</text>
-<text text-anchor="middle" x="550.5" y="-124.2" font-family="Helvetica,sans-Serif" font-size="11.00">ok_window=False</text>
+<text text-anchor="middle" x="550.5" y="-136.2" font-family="Helvetica,sans-Serif" font-size="11.00">rho_window=5.00</text>
+<text text-anchor="middle" x="550.5" y="-124.2" font-family="Helvetica,sans-Serif" font-size="11.00">ok_window=True</text>
 </g>
 <!-- predicate_drone2_height_max&#45;&gt;temporal_drone2_height_max -->
 <g id="edge30" class="edge">
@@ -439,8 +439,8 @@
 <!-- temporal_drone2_height_max&#45;&gt;group_height -->
 <g id="edge31" class="edge">
 <title>temporal_drone2_height_max&#45;&gt;group_height</title>
-<path fill="none" stroke="#64748b" stroke-width="1.3" d="M623.22,-118.09C627.37,-116.69 631.48,-115.32 635.5,-114 694.9,-94.54 762.78,-74.09 812.96,-59.31"/>
-<polygon fill="#64748b" stroke="#64748b" stroke-width="1.3" points="813.9,-61.59 819.92,-57.27 812.51,-56.89 813.9,-61.59"/>
+<path fill="none" stroke="#64748b" stroke-width="1.3" d="M623.22,-118.09C627.37,-116.69 631.48,-115.32 635.5,-114 697.07,-93.82 767.75,-72.59 818.39,-57.72"/>
+<polygon fill="#64748b" stroke="#64748b" stroke-width="1.3" points="819.37,-59.98 825.39,-55.66 817.99,-55.28 819.37,-59.98"/>
 </g>
 <!-- predicate_drone1_height_max_50 -->
 <g id="node28" class="node">
@@ -462,7 +462,7 @@
 <path fill="#93c5fd" stroke="#334155" d="M1283,-176C1283,-176 1162,-176 1162,-176 1156,-176 1150,-170 1150,-164 1150,-164 1150,-126 1150,-126 1150,-120 1156,-114 1162,-114 1162,-114 1283,-114 1283,-114 1289,-114 1295,-120 1295,-126 1295,-126 1295,-164 1295,-164 1295,-170 1289,-176 1283,-176"/>
 <text text-anchor="middle" x="1222.5" y="-160.2" font-family="Helvetica,sans-Serif" font-size="11.00">drone1 height &lt; 50 m</text>
 <text text-anchor="middle" x="1222.5" y="-148.2" font-family="Helvetica,sans-Serif" font-size="11.00">always[0,49]</text>
-<text text-anchor="middle" x="1222.5" y="-136.2" font-family="Helvetica,sans-Serif" font-size="11.00">rho_window=15.00</text>
+<text text-anchor="middle" x="1222.5" y="-136.2" font-family="Helvetica,sans-Serif" font-size="11.00">rho_window=35.00</text>
 <text text-anchor="middle" x="1222.5" y="-124.2" font-family="Helvetica,sans-Serif" font-size="11.00">ok_window=True</text>
 </g>
 <!-- predicate_drone1_height_max_50&#45;&gt;temporal_drone1_height_max_50 -->
@@ -474,8 +474,8 @@
 <!-- temporal_drone1_height_max_50&#45;&gt;group_height -->
 <g id="edge35" class="edge">
 <title>temporal_drone1_height_max_50&#45;&gt;group_height</title>
-<path fill="none" stroke="#64748b" stroke-width="1.3" d="M1149.78,-118.09C1145.63,-116.69 1141.52,-115.32 1137.5,-114 1078.1,-94.54 1010.22,-74.09 960.04,-59.31"/>
-<polygon fill="#64748b" stroke="#64748b" stroke-width="1.3" points="960.49,-56.89 953.08,-57.27 959.1,-61.59 960.49,-56.89"/>
+<path fill="none" stroke="#64748b" stroke-width="1.3" d="M1149.78,-118.09C1145.63,-116.69 1141.52,-115.32 1137.5,-114 1075.93,-93.82 1005.25,-72.59 954.61,-57.72"/>
+<polygon fill="#64748b" stroke="#64748b" stroke-width="1.3" points="955.01,-55.28 947.61,-55.66 953.63,-59.98 955.01,-55.28"/>
 </g>
 <!-- predicate_drone2_height_max_50 -->
 <g id="node31" class="node">
@@ -497,7 +497,7 @@
 <path fill="#93c5fd" stroke="#334155" d="M781,-176C781,-176 660,-176 660,-176 654,-176 648,-170 648,-164 648,-164 648,-126 648,-126 648,-120 654,-114 660,-114 660,-114 781,-114 781,-114 787,-114 793,-120 793,-126 793,-126 793,-164 793,-164 793,-170 787,-176 781,-176"/>
 <text text-anchor="middle" x="720.5" y="-160.2" font-family="Helvetica,sans-Serif" font-size="11.00">drone2 height &lt; 50 m</text>
 <text text-anchor="middle" x="720.5" y="-148.2" font-family="Helvetica,sans-Serif" font-size="11.00">always[0,49]</text>
-<text text-anchor="middle" x="720.5" y="-136.2" font-family="Helvetica,sans-Serif" font-size="11.00">rho_window=15.00</text>
+<text text-anchor="middle" x="720.5" y="-136.2" font-family="Helvetica,sans-Serif" font-size="11.00">rho_window=35.00</text>
 <text text-anchor="middle" x="720.5" y="-124.2" font-family="Helvetica,sans-Serif" font-size="11.00">ok_window=True</text>
 </g>
 <!-- predicate_drone2_height_max_50&#45;&gt;temporal_drone2_height_max_50 -->
