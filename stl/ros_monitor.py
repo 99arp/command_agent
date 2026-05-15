@@ -158,19 +158,19 @@ class STLCGDistanceMonitor(Node):
 
         self.origin_subscription = self.create_subscription(
             PoseStamped,
-            "/Carter_1/pose",
+            "/origin/pose",
             self.origin_callback,
             10,
         )
         self.drone1_subscription = self.create_subscription(
             PoseStamped,
-            "/Person_1/pose",
+            "/Drone_1/pose",
             self.drone1_callback,
             10,
         )
         self.drone2_subscription = self.create_subscription(
             PoseStamped,
-            "/Person_2/pose",
+            "/Drone_2/pose",
             self.drone2_callback,
             10,
         )

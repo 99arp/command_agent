@@ -590,10 +590,6 @@ class STLRuntimeVisualizer:
                 if intervals
                 else "none"
             )
-            all_intervals = ", ".join(
-                STLRuntimeVisualizer._format_opiec_interval(interval)
-                for interval in intervals
-            ) or "none"
             sample_index = str(update.sample_index) if update is not None else "waiting"
             probability_cell = (
                 f'{record.probability:.4f}'
@@ -618,7 +614,7 @@ class STLRuntimeVisualizer:
                 f"<td>{escape(sample_index)}</td>"
                 f'<td class="probability">{probability_cell}</td>'
                 f"<td>{escape(latest_interval)}</td>"
-                f"<td>{escape(all_intervals)}</td>"
+                f"<td>{escape(STLRuntimeVisualizer._format_opiec_interval_list(intervals))}</td>"
                 "</tr>"
             )
         return (
@@ -631,6 +627,15 @@ class STLRuntimeVisualizer:
     @staticmethod
     def _format_opiec_interval(interval: tuple[int, int]) -> str:
         return f"[{interval[0]}, {interval[1]}]"
+
+    @staticmethod
+    def _format_opiec_interval_list(intervals: tuple[tuple[int, int], ...]) -> str:
+        if not intervals:
+            return "none"
+        return "[" + ", ".join(
+            STLRuntimeVisualizer._format_opiec_interval(interval)
+            for interval in intervals
+        ) + "]"
 
     @staticmethod
     def _format_declaration_chain(record) -> str:

@@ -157,6 +157,12 @@ class StlOpiecIntegrationTests(unittest.TestCase):
             self.assertIn("% source: rule:safe_distance (instant)", declarations)
             self.assertIn("fluent(rule_safe_distance, [bridge_stream], [true]).", declarations)
             self.assertIn(
+                "%--------- statically determined fluents -----------------%",
+                declarations,
+            )
+            self.assertIn("sdFluent(rule_safe_distance).", declarations)
+            self.assertIn("sdFluent(group_formation_ok).", declarations)
+            self.assertIn(
                 "groundFluent(rule_safe_distance, rule_safe_distance(Stream)):- bridge_stream(Stream).",
                 declarations,
             )

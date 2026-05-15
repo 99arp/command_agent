@@ -32,6 +32,7 @@ class OpiecDeclarationSpec:
     fluent: str
     entity_kind: str = "bridge_stream"
     values: tuple[str, ...] = ("true",)
+    is_statically_determined: bool = True
 
 
 @dataclass(frozen=True)
@@ -233,6 +234,25 @@ def render_declarations_file(
                 "",
             ]
         )
+
+    statically_determined_specs = tuple(
+        spec
+        for spec in sorted(declaration_specs, key=lambda item: item.fluent)
+        if spec.is_statically_determined
+    )
+    if statically_determined_specs:
+        lines.extend(
+            [
+                "%--------- statically determined fluents -----------------%",
+                "% These bridge fluents are recomputed from STL satisfaction facts.",
+                "% They are not inertial Event Calculus fluents.",
+                "",
+            ]
+        )
+        lines.extend(
+            f"sdFluent({spec.fluent})." for spec in statically_determined_specs
+        )
+        lines.append("")
 
     for spec in sorted(declaration_specs, key=lambda item: item.fluent):
         lines.append(

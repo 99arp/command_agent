@@ -45,7 +45,7 @@ class STLRuntimeVisualizerTests(unittest.TestCase):
                     ),
                 ),
                 opiec_credible_intervals={
-                    "rule_safe_distance(stream_1)=true": ((173, 176),),
+                    "rule_safe_distance(stream_1)=true": ((173, 176), (200, 205)),
                 },
             )
 
@@ -60,6 +60,7 @@ class STLRuntimeVisualizerTests(unittest.TestCase):
             self.assertIn("Credible intervals", html)
             self.assertIn("0.9000", html)
             self.assertIn("[173, 176]", html)
+            self.assertIn("[[173, 176], [200, 205]]", html)
             self.assertIn("window.location.reload()", html)
 
     def test_render_waiting_state_writes_opiec_snapshot(self) -> None:

@@ -8,7 +8,7 @@ dynamicEntity(bridge_stream, 1).
 initEntity(bridge_stream, 1).
 
 %--------- bridge stream ids -----------------%
-bridge_stream(stream_91db42879afe409ea6853105f045341f).
+bridge_stream(stream_758901e3fa22474d93d6198f80a2d428).
 
 %---------------- group_distance -----------------%
 % source: group:distance (window)
@@ -53,6 +53,22 @@ fluent(rule_origin_to_drone1, [bridge_stream], [true]).
 %---------------- rule_origin_to_drone2 -----------------%
 % source: rule:origin_to_drone2 (instant)
 fluent(rule_origin_to_drone2, [bridge_stream], [true]).
+
+%--------- statically determined fluents -----------------%
+% These bridge fluents are recomputed from STL satisfaction facts.
+% They are not inertial Event Calculus fluents.
+
+sdFluent(group_distance).
+sdFluent(group_height).
+sdFluent(rule_drone1_height_max).
+sdFluent(rule_drone1_height_max_50).
+sdFluent(rule_drone1_height_min).
+sdFluent(rule_drone1_to_drone2).
+sdFluent(rule_drone2_height_max).
+sdFluent(rule_drone2_height_max_50).
+sdFluent(rule_drone2_height_min).
+sdFluent(rule_origin_to_drone1).
+sdFluent(rule_origin_to_drone2).
 
 groundFluent(group_distance, group_distance(Stream)):- bridge_stream(Stream).
 groundFluent(group_height, group_height(Stream)):- bridge_stream(Stream).
