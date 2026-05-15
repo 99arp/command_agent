@@ -84,6 +84,26 @@ create table if not exists opiec_bridge_points (
     primary key (run_id, sample_index, series_id)
 );
 
+create table if not exists opiec_interval_facts (
+    run_id text not null references evaluation_runs (run_id),
+    source_kind text not null,
+    source_name text not null,
+    source_signal text not null,
+    series_id text not null,
+    fluent text not null,
+    arguments jsonb not null default '[]'::jsonb,
+    value text not null,
+    interval_start_sample_index bigint not null,
+    interval_end_sample_index_exclusive bigint not null,
+    probability double precision not null,
+    is_open boolean not null,
+    created_sample_index bigint not null,
+    created_timestamp_ns bigint not null,
+    updated_sample_index bigint not null,
+    updated_timestamp_ns bigint not null,
+    primary key (run_id, series_id, interval_start_sample_index)
+);
+
 create index if not exists idx_monitor_samples_stream_timestamp
     on monitor_samples (stream_id, timestamp_ns desc);
 
@@ -104,3 +124,12 @@ create index if not exists idx_opiec_bridge_run_series_step
 
 create index if not exists idx_opiec_bridge_run_source_step
     on opiec_bridge_points (run_id, source_name, sample_index desc);
+
+create index if not exists idx_opiec_interval_facts_run_series_start
+    on opiec_interval_facts (run_id, series_id, interval_start_sample_index asc);
+
+create index if not exists idx_opiec_interval_facts_run_source_start
+    on opiec_interval_facts (run_id, source_name, interval_start_sample_index asc);
+
+create index if not exists idx_opiec_interval_facts_run_series_open
+    on opiec_interval_facts (run_id, series_id, is_open);

@@ -112,6 +112,10 @@ class STLBridgeTests(unittest.TestCase):
         )
 
         self.assertEqual(bridge.get_credible_intervals(series_id), [(173, 176)])
+        scored_intervals = bridge.get_scored_credible_intervals(series_id)
+        self.assertEqual(len(scored_intervals), 1)
+        self.assertEqual(scored_intervals[0][0], (173, 176))
+        self.assertAlmostEqual(scored_intervals[0][1], 0.9, places=6)
 
 
 if __name__ == "__main__":

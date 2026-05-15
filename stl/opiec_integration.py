@@ -1,13 +1,15 @@
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Literal, Protocol, Sequence
+from typing import TYPE_CHECKING, Literal, Protocol, Sequence
 
 from opiec.stl_bridge import OnlineOpiecBridge, ProbabilisticPoint, sanitize_atom
 
-from .monitor import CompiledRule, MonitorResult
-from .persistence import PersistedOpiecPoint
+from .persistence import DeletedOpiecInterval, PersistedOpiecInterval, PersistedOpiecPoint
+
+if TYPE_CHECKING:
+    from .monitor import CompiledRule, MonitorResult
 
 HUMAN_AUTHORED_MARKER = "HUMAN_AUTHORED_REQUIRED"
 
@@ -178,7 +180,19 @@ class OpiecAuditSink(Protocol):
     def record_opiec_points(
         self,
         points: Sequence[PersistedOpiecPoint],
-        ) -> None:
+    ) -> None:
+        ...
+
+    def record_opiec_intervals(
+        self,
+        intervals: Sequence[PersistedOpiecInterval],
+    ) -> None:
+        ...
+
+    def delete_opiec_intervals(
+        self,
+        intervals: Sequence[DeletedOpiecInterval],
+    ) -> None:
         ...
 
 
@@ -484,6 +498,9 @@ class StlOpiecIntegration:
         self._latest_update: OpiecBridgeUpdate | None = None
         self._declaration_records_by_series: dict[str, OpiecDeclarationRecord] = {}
         self._query_records_by_source: dict[str, list[OpiecQueryRecord]] = {}
+        self._persisted_interval_facts_by_series: dict[
+            str, dict[int, PersistedOpiecInterval]
+        ] = {}
         self._group_members_by_name = {
             spec.source_name: spec.member_sources
             for spec in declaration_specs
@@ -522,6 +539,10 @@ class StlOpiecIntegration:
             result=result,
             declaration_records=declaration_records,
         )
+        persisted_intervals, deleted_intervals = self._build_persisted_intervals(
+            result=result,
+            declaration_records=declaration_records,
+        )
         if self.audit_sink is not None and self.run_id is not None:
             self.audit_sink.record_opiec_points(
                 self._build_persisted_points(
@@ -529,6 +550,8 @@ class StlOpiecIntegration:
                     declaration_records=declaration_records,
                 )
             )
+            self.audit_sink.record_opiec_intervals(persisted_intervals)
+            self.audit_sink.delete_opiec_intervals(deleted_intervals)
         for record in declaration_records:
             self._declaration_records_by_series[record.series_id] = record
         for record in query_records:
@@ -751,6 +774,89 @@ class StlOpiecIntegration:
             )
 
         return tuple(records)
+
+    def _build_persisted_intervals(
+        self,
+        *,
+        result: MonitorResult,
+        declaration_records: tuple[OpiecDeclarationRecord, ...],
+    ) -> tuple[tuple[PersistedOpiecInterval, ...], tuple[DeletedOpiecInterval, ...]]:
+        emitted_facts: list[PersistedOpiecInterval] = []
+        deleted_facts: list[DeletedOpiecInterval] = []
+        for record in declaration_records:
+            known_facts = self._persisted_interval_facts_by_series.setdefault(
+                record.series_id,
+                {},
+            )
+            current_starts: set[int] = set()
+            for (
+                interval_start,
+                interval_end_sample_index_exclusive,
+            ), probability in self._bridge.get_scored_credible_intervals(record.series_id):
+                current_starts.add(interval_start)
+                is_open = interval_end_sample_index_exclusive == result.sample_index + 1
+                existing_fact = known_facts.get(interval_start)
+                if existing_fact is None:
+                    fact = PersistedOpiecInterval(
+                        run_id=self.run_id,
+                        source_kind=record.source_kind,
+                        source_name=record.source_name,
+                        source_signal=record.source_signal,
+                        series_id=record.series_id,
+                        fluent=record.fluent,
+                        arguments=record.arguments,
+                        value=record.value,
+                        interval_start_sample_index=interval_start,
+                        interval_end_sample_index_exclusive=interval_end_sample_index_exclusive,
+                        probability=probability,
+                        is_open=is_open,
+                        created_sample_index=result.sample_index,
+                        created_timestamp_ns=result.timestamp_ns,
+                        updated_sample_index=result.sample_index,
+                        updated_timestamp_ns=result.timestamp_ns,
+                    )
+                    known_facts[interval_start] = fact
+                    emitted_facts.append(fact)
+                    continue
+
+                updated_fact = replace(
+                    existing_fact,
+                    source_kind=record.source_kind,
+                    source_name=record.source_name,
+                    source_signal=record.source_signal,
+                    fluent=record.fluent,
+                    arguments=record.arguments,
+                    value=record.value,
+                    interval_end_sample_index_exclusive=interval_end_sample_index_exclusive,
+                    probability=probability,
+                    is_open=is_open,
+                )
+                if updated_fact != existing_fact:
+                    updated_fact = replace(
+                        updated_fact,
+                        updated_sample_index=result.sample_index,
+                        updated_timestamp_ns=result.timestamp_ns,
+                    )
+                    known_facts[interval_start] = updated_fact
+                    emitted_facts.append(updated_fact)
+
+            stale_starts = tuple(
+                interval_start
+                for interval_start in known_facts
+                if interval_start not in current_starts
+            )
+            for interval_start in stale_starts:
+                deleted_facts.append(
+                    DeletedOpiecInterval(
+                        run_id=self.run_id,
+                        series_id=record.series_id,
+                        interval_start_sample_index=interval_start,
+                    )
+                )
+                del known_facts[interval_start]
+            if not known_facts:
+                self._persisted_interval_facts_by_series.pop(record.series_id, None)
+        return tuple(emitted_facts), tuple(deleted_facts)
 
     def _build_query_records(
         self,

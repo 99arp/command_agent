@@ -5,7 +5,7 @@ import sys
 from typing import Literal, Sequence
 
 from ..core import opiec_batch
-from ..credibility import select_credible_intervals
+from ..credibility import select_credible_intervals, select_scored_credible_intervals
 from ..support import ResolverSpec
 from .conversion import snapshots_to_opiec_points
 from .models import MonitorResultLike, ProbabilisticPoint, ScoredInterval
@@ -129,9 +129,21 @@ class OnlineOpiecBridge:
             return []
         return select_credible_intervals(state.intervals)
 
+    def get_scored_credible_intervals(self, series_id: str) -> list[ScoredInterval]:
+        state = self._states.get(series_id)
+        if state is None:
+            return []
+        return select_scored_credible_intervals(state.intervals)
+
     def get_all_credible_intervals(self) -> dict[str, list[tuple[int, int]]]:
         return {
             series_id: select_credible_intervals(state.intervals)
+            for series_id, state in self._states.items()
+        }
+
+    def get_all_scored_credible_intervals(self) -> dict[str, list[ScoredInterval]]:
+        return {
+            series_id: select_scored_credible_intervals(state.intervals)
             for series_id, state in self._states.items()
         }
 

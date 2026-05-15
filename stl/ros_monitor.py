@@ -24,7 +24,12 @@ from .opiec_integration import (
     StlOpiecIntegration,
     build_declaration_specs,
 )
-from .persistence import AsyncMonitorPersistence, PersistedOpiecPoint, PersistedSample
+from .persistence import (
+    AsyncMonitorPersistence,
+    PersistedOpiecInterval,
+    PersistedOpiecPoint,
+    PersistedSample,
+)
 from .visualizer import STLRuntimeVisualizer
 
 DistanceMonitorFactory = Callable[..., DistanceMonitor]
@@ -384,11 +389,14 @@ class STLCGDistanceMonitor(Node):
         if bridge_update is not None:
             lines.append("oPIEC bridge output:")
             for point in bridge_update.points:
-                latest_interval = self.get_opiec_credible_intervals(point.series_id)
-                latest_interval_text = latest_interval[-1] if latest_interval else None
+                credible_intervals = self.get_opiec_credible_intervals(point.series_id)
+                latest_interval_text = (
+                    credible_intervals[-1] if credible_intervals else None
+                )
                 lines.append(
                     f"  {point.series_id}: p={point.probability:.4f}, "
-                    f"latest_credible_interval={latest_interval_text}"
+                    f"latest_credible_interval={latest_interval_text}, "
+                    f"credible_intervals={credible_intervals if credible_intervals else None}"
                 )
 
         self.get_logger().info("\n".join(lines))
@@ -557,6 +565,36 @@ class STLCGDistanceMonitor(Node):
         if self.persistence is None:
             return ()
         return self.persistence.get_opiec_point_series(
+            self.monitor.run_id,
+            series_id=series_id,
+            source_name=source_name,
+            start_time_ns=start_time_ns,
+            end_time_ns=end_time_ns,
+            start_sample_index=start_sample_index,
+            end_sample_index=end_sample_index,
+        )
+
+    def get_latest_persisted_opiec_intervals(
+        self,
+        series_id: str,
+    ) -> tuple[PersistedOpiecInterval, ...]:
+        if self.persistence is None:
+            return ()
+        return self.persistence.get_latest_opiec_intervals(self.monitor.run_id, series_id)
+
+    def get_persisted_opiec_interval_series(
+        self,
+        *,
+        series_id: Optional[str] = None,
+        source_name: Optional[str] = None,
+        start_time_ns: Optional[int] = None,
+        end_time_ns: Optional[int] = None,
+        start_sample_index: Optional[int] = None,
+        end_sample_index: Optional[int] = None,
+    ) -> tuple[PersistedOpiecInterval, ...]:
+        if self.persistence is None:
+            return ()
+        return self.persistence.get_opiec_interval_series(
             self.monitor.run_id,
             series_id=series_id,
             source_name=source_name,

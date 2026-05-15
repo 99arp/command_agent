@@ -8,7 +8,7 @@ dynamicEntity(bridge_stream, 1).
 initEntity(bridge_stream, 1).
 
 %--------- bridge stream ids -----------------%
-bridge_stream(stream_2c5a398c133f453ab40a0a96a8460daf).
+bridge_stream(stream_0904ad785f9540949682eedb2f9fb82b).
 
 %---------------- group_distance -----------------%
 % source: group:distance (window)

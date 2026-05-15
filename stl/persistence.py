@@ -96,6 +96,33 @@ class PersistedOpiecPoint:
     epsilon: float
 
 
+@dataclass(frozen=True)
+class PersistedOpiecInterval:
+    run_id: str
+    source_kind: str
+    source_name: str
+    source_signal: str
+    series_id: str
+    fluent: str
+    arguments: tuple[str, ...]
+    value: str
+    interval_start_sample_index: int
+    interval_end_sample_index_exclusive: int
+    probability: float
+    is_open: bool
+    created_sample_index: int
+    created_timestamp_ns: int
+    updated_sample_index: int
+    updated_timestamp_ns: int
+
+
+@dataclass(frozen=True)
+class DeletedOpiecInterval:
+    run_id: str
+    series_id: str
+    interval_start_sample_index: int
+
+
 class MonitorPersistenceBackend(Protocol):
     def ensure_schema(self) -> None:
         ...
@@ -112,6 +139,8 @@ class MonitorPersistenceBackend(Protocol):
         rule_beliefs: Sequence[PersistedRuleBelief],
         group_beliefs: Sequence[PersistedGroupBelief],
         opiec_points: Sequence[PersistedOpiecPoint],
+        opiec_intervals: Sequence[PersistedOpiecInterval],
+        deleted_opiec_intervals: Sequence[DeletedOpiecInterval],
     ) -> None:
         ...
 
@@ -182,6 +211,26 @@ class MonitorPersistenceBackend(Protocol):
         start_sample_index: Optional[int] = None,
         end_sample_index: Optional[int] = None,
     ) -> tuple[PersistedOpiecPoint, ...]:
+        ...
+
+    def get_latest_opiec_intervals(
+        self,
+        run_id: str,
+        series_id: str,
+    ) -> tuple[PersistedOpiecInterval, ...]:
+        ...
+
+    def get_opiec_interval_series(
+        self,
+        run_id: str,
+        *,
+        series_id: Optional[str] = None,
+        source_name: Optional[str] = None,
+        start_time_ns: Optional[int] = None,
+        end_time_ns: Optional[int] = None,
+        start_sample_index: Optional[int] = None,
+        end_sample_index: Optional[int] = None,
+    ) -> tuple[PersistedOpiecInterval, ...]:
         ...
 
     def iter_samples(
@@ -220,6 +269,18 @@ class MonitorPersistence(Protocol):
     ) -> None:
         ...
 
+    def record_opiec_intervals(
+        self,
+        intervals: Sequence[PersistedOpiecInterval],
+    ) -> None:
+        ...
+
+    def delete_opiec_intervals(
+        self,
+        intervals: Sequence[DeletedOpiecInterval],
+    ) -> None:
+        ...
+
     def get_latest_belief(
         self,
         run_id: str,
@@ -287,6 +348,26 @@ class MonitorPersistence(Protocol):
         start_sample_index: Optional[int] = None,
         end_sample_index: Optional[int] = None,
     ) -> tuple[PersistedOpiecPoint, ...]:
+        ...
+
+    def get_latest_opiec_intervals(
+        self,
+        run_id: str,
+        series_id: str,
+    ) -> tuple[PersistedOpiecInterval, ...]:
+        ...
+
+    def get_opiec_interval_series(
+        self,
+        run_id: str,
+        *,
+        series_id: Optional[str] = None,
+        source_name: Optional[str] = None,
+        start_time_ns: Optional[int] = None,
+        end_time_ns: Optional[int] = None,
+        start_sample_index: Optional[int] = None,
+        end_sample_index: Optional[int] = None,
+    ) -> tuple[PersistedOpiecInterval, ...]:
         ...
 
     def iter_samples(
@@ -340,6 +421,8 @@ class AsyncMonitorPersistence:
             | PersistedRuleBelief
             | PersistedGroupBelief
             | PersistedOpiecPoint
+            | PersistedOpiecInterval
+            | DeletedOpiecInterval
             | _FlushRequest
             | _CloseRequest
         ] = Queue()
@@ -399,6 +482,22 @@ class AsyncMonitorPersistence:
         self._raise_if_failed()
         for point in points:
             self._queue.put(point)
+
+    def record_opiec_intervals(
+        self,
+        intervals: Sequence[PersistedOpiecInterval],
+    ) -> None:
+        self._raise_if_failed()
+        for interval in intervals:
+            self._queue.put(interval)
+
+    def delete_opiec_intervals(
+        self,
+        intervals: Sequence[DeletedOpiecInterval],
+    ) -> None:
+        self._raise_if_failed()
+        for interval in intervals:
+            self._queue.put(interval)
 
     def get_latest_belief(
         self,
@@ -506,6 +605,36 @@ class AsyncMonitorPersistence:
             end_sample_index=end_sample_index,
         )
 
+    def get_latest_opiec_intervals(
+        self,
+        run_id: str,
+        series_id: str,
+    ) -> tuple[PersistedOpiecInterval, ...]:
+        self.flush()
+        return self.backend.get_latest_opiec_intervals(run_id, series_id)
+
+    def get_opiec_interval_series(
+        self,
+        run_id: str,
+        *,
+        series_id: Optional[str] = None,
+        source_name: Optional[str] = None,
+        start_time_ns: Optional[int] = None,
+        end_time_ns: Optional[int] = None,
+        start_sample_index: Optional[int] = None,
+        end_sample_index: Optional[int] = None,
+    ) -> tuple[PersistedOpiecInterval, ...]:
+        self.flush()
+        return self.backend.get_opiec_interval_series(
+            run_id,
+            series_id=series_id,
+            source_name=source_name,
+            start_time_ns=start_time_ns,
+            end_time_ns=end_time_ns,
+            start_sample_index=start_sample_index,
+            end_sample_index=end_sample_index,
+        )
+
     def iter_samples(
         self,
         stream_id: str,
@@ -567,6 +696,8 @@ class AsyncMonitorPersistence:
         rule_beliefs: list[PersistedRuleBelief] = []
         group_beliefs: list[PersistedGroupBelief] = []
         opiec_points: list[PersistedOpiecPoint] = []
+        opiec_intervals: list[PersistedOpiecInterval] = []
+        deleted_opiec_intervals: list[DeletedOpiecInterval] = []
         try:
             next_flush_at = time.monotonic() + self.flush_interval_sec
             while True:
@@ -574,7 +705,14 @@ class AsyncMonitorPersistence:
                 try:
                     message = self._queue.get(timeout=timeout)
                 except Empty:
-                    self._flush_batches(samples, rule_beliefs, group_beliefs, opiec_points)
+                    self._flush_batches(
+                        samples,
+                        rule_beliefs,
+                        group_beliefs,
+                        opiec_points,
+                        opiec_intervals,
+                        deleted_opiec_intervals,
+                    )
                     next_flush_at = time.monotonic() + self.flush_interval_sec
                     continue
 
@@ -586,16 +724,34 @@ class AsyncMonitorPersistence:
                     group_beliefs.append(message)
                 elif isinstance(message, PersistedOpiecPoint):
                     opiec_points.append(message)
+                elif isinstance(message, PersistedOpiecInterval):
+                    opiec_intervals.append(message)
+                elif isinstance(message, DeletedOpiecInterval):
+                    deleted_opiec_intervals.append(message)
                 elif isinstance(message, _FlushRequest):
                     try:
-                        self._flush_batches(samples, rule_beliefs, group_beliefs, opiec_points)
+                        self._flush_batches(
+                            samples,
+                            rule_beliefs,
+                            group_beliefs,
+                            opiec_points,
+                            opiec_intervals,
+                            deleted_opiec_intervals,
+                        )
                     finally:
                         message.done.set()
                     next_flush_at = time.monotonic() + self.flush_interval_sec
                     continue
                 elif isinstance(message, _CloseRequest):
                     try:
-                        self._flush_batches(samples, rule_beliefs, group_beliefs, opiec_points)
+                        self._flush_batches(
+                            samples,
+                            rule_beliefs,
+                            group_beliefs,
+                            opiec_points,
+                            opiec_intervals,
+                            deleted_opiec_intervals,
+                        )
                     finally:
                         message.done.set()
                     return
@@ -605,9 +761,18 @@ class AsyncMonitorPersistence:
                     + len(rule_beliefs)
                     + len(group_beliefs)
                     + len(opiec_points)
+                    + len(opiec_intervals)
+                    + len(deleted_opiec_intervals)
                     >= self.batch_size
                 ):
-                    self._flush_batches(samples, rule_beliefs, group_beliefs, opiec_points)
+                    self._flush_batches(
+                        samples,
+                        rule_beliefs,
+                        group_beliefs,
+                        opiec_points,
+                        opiec_intervals,
+                        deleted_opiec_intervals,
+                    )
                     next_flush_at = time.monotonic() + self.flush_interval_sec
         except BaseException as exc:  # pragma: no cover - hard to trigger deterministically
             self._set_worker_error(exc)
@@ -618,14 +783,32 @@ class AsyncMonitorPersistence:
         rule_beliefs: list[PersistedRuleBelief],
         group_beliefs: list[PersistedGroupBelief],
         opiec_points: list[PersistedOpiecPoint],
+        opiec_intervals: list[PersistedOpiecInterval],
+        deleted_opiec_intervals: list[DeletedOpiecInterval],
     ) -> None:
-        if not samples and not rule_beliefs and not group_beliefs and not opiec_points:
+        if (
+            not samples
+            and not rule_beliefs
+            and not group_beliefs
+            and not opiec_points
+            and not opiec_intervals
+            and not deleted_opiec_intervals
+        ):
             return
-        self.backend.write_batch(samples, rule_beliefs, group_beliefs, opiec_points)
+        self.backend.write_batch(
+            samples,
+            rule_beliefs,
+            group_beliefs,
+            opiec_points,
+            opiec_intervals,
+            deleted_opiec_intervals,
+        )
         samples.clear()
         rule_beliefs.clear()
         group_beliefs.clear()
         opiec_points.clear()
+        opiec_intervals.clear()
+        deleted_opiec_intervals.clear()
 
 
 class PostgresMonitorBackend:
@@ -715,6 +898,8 @@ class PostgresMonitorBackend:
         rule_beliefs: Sequence[PersistedRuleBelief],
         group_beliefs: Sequence[PersistedGroupBelief],
         opiec_points: Sequence[PersistedOpiecPoint],
+        opiec_intervals: Sequence[PersistedOpiecInterval],
+        deleted_opiec_intervals: Sequence[DeletedOpiecInterval],
     ) -> None:
         with self._connect() as conn:
             with conn.cursor() as cursor:
@@ -916,6 +1101,81 @@ class PostgresMonitorBackend:
                             for point in opiec_points
                         ],
                     )
+
+                if opiec_intervals:
+                    cursor.executemany(
+                        """
+                        insert into opiec_interval_facts (
+                            run_id,
+                            source_kind,
+                            source_name,
+                            source_signal,
+                            series_id,
+                            fluent,
+                            arguments,
+                            value,
+                            interval_start_sample_index,
+                            interval_end_sample_index_exclusive,
+                            probability,
+                            is_open,
+                            created_sample_index,
+                            created_timestamp_ns,
+                            updated_sample_index,
+                            updated_timestamp_ns
+                        )
+                        values (%s, %s, %s, %s, %s, %s, %s::jsonb, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                        on conflict (run_id, series_id, interval_start_sample_index) do update
+                        set source_kind = excluded.source_kind,
+                            source_name = excluded.source_name,
+                            source_signal = excluded.source_signal,
+                            fluent = excluded.fluent,
+                            arguments = excluded.arguments,
+                            value = excluded.value,
+                            interval_end_sample_index_exclusive = excluded.interval_end_sample_index_exclusive,
+                            probability = excluded.probability,
+                            is_open = excluded.is_open,
+                            updated_sample_index = excluded.updated_sample_index,
+                            updated_timestamp_ns = excluded.updated_timestamp_ns
+                        """,
+                        [
+                            (
+                                interval.run_id,
+                                interval.source_kind,
+                                interval.source_name,
+                                interval.source_signal,
+                                interval.series_id,
+                                interval.fluent,
+                                json.dumps(interval.arguments),
+                                interval.value,
+                                interval.interval_start_sample_index,
+                                interval.interval_end_sample_index_exclusive,
+                                interval.probability,
+                                interval.is_open,
+                                interval.created_sample_index,
+                                interval.created_timestamp_ns,
+                                interval.updated_sample_index,
+                                interval.updated_timestamp_ns,
+                            )
+                            for interval in opiec_intervals
+                        ],
+                    )
+                if deleted_opiec_intervals:
+                    cursor.executemany(
+                        """
+                        delete from opiec_interval_facts
+                        where run_id = %s
+                          and series_id = %s
+                          and interval_start_sample_index = %s
+                        """,
+                        [
+                            (
+                                interval.run_id,
+                                interval.series_id,
+                                interval.interval_start_sample_index,
+                            )
+                            for interval in deleted_opiec_intervals
+                        ],
+                    )
             conn.commit()
 
     def get_latest_belief(
@@ -1098,6 +1358,45 @@ class PostgresMonitorBackend:
             single=False,
         )
         return points
+
+    def get_latest_opiec_intervals(
+        self,
+        run_id: str,
+        series_id: str,
+    ) -> tuple[PersistedOpiecInterval, ...]:
+        return self._fetch_opiec_intervals(
+            run_id,
+            series_id=series_id,
+            source_name=None,
+            where_clause="",
+            params=(),
+        )
+
+    def get_opiec_interval_series(
+        self,
+        run_id: str,
+        *,
+        series_id: Optional[str] = None,
+        source_name: Optional[str] = None,
+        start_time_ns: Optional[int] = None,
+        end_time_ns: Optional[int] = None,
+        start_sample_index: Optional[int] = None,
+        end_sample_index: Optional[int] = None,
+    ) -> tuple[PersistedOpiecInterval, ...]:
+        where_clause, params = self._interval_fact_where_clause(
+            start_time_ns=start_time_ns,
+            end_time_ns=end_time_ns,
+            start_sample_index=start_sample_index,
+            end_sample_index=end_sample_index,
+        )
+        intervals = self._fetch_opiec_intervals(
+            run_id,
+            series_id=series_id,
+            source_name=source_name,
+            where_clause=where_clause,
+            params=params,
+        )
+        return intervals
 
     def iter_samples(
         self,
@@ -1286,6 +1585,56 @@ class PostgresMonitorBackend:
                 rows = cursor.fetchall()
         return tuple(self._opiec_point_from_row(row) for row in rows)
 
+    def _fetch_opiec_intervals(
+        self,
+        run_id: str,
+        *,
+        series_id: Optional[str],
+        source_name: Optional[str],
+        where_clause: str,
+        params: Sequence[object],
+    ) -> tuple[PersistedOpiecInterval, ...]:
+        query = """
+            select
+                run_id,
+                source_kind,
+                source_name,
+                source_signal,
+                series_id,
+                fluent,
+                arguments,
+                value,
+                interval_start_sample_index,
+                interval_end_sample_index_exclusive,
+                probability,
+                is_open,
+                created_sample_index,
+                created_timestamp_ns,
+                updated_sample_index,
+                updated_timestamp_ns
+            from opiec_interval_facts
+            where run_id = %s
+        """
+        query_params: list[object] = [run_id]
+        if series_id is not None:
+            query += " and series_id = %s"
+            query_params.append(series_id)
+        if source_name is not None:
+            query += " and source_name = %s"
+            query_params.append(source_name)
+        if where_clause:
+            query += f" and {where_clause}"
+            query_params.extend(params)
+        query += (
+            " order by series_id asc, interval_start_sample_index asc"
+        )
+
+        with self._connect() as conn:
+            with conn.cursor() as cursor:
+                cursor.execute(query, tuple(query_params))
+                rows = cursor.fetchall()
+        return tuple(self._opiec_interval_from_row(row) for row in rows)
+
     @staticmethod
     def _single_bound_where_clause(
         *,
@@ -1323,6 +1672,30 @@ class PostgresMonitorBackend:
             params.append(start_sample_index)
         if end_sample_index is not None:
             clauses.append("sample_index <= %s")
+            params.append(end_sample_index)
+        return " and ".join(clauses), tuple(params)
+
+    @staticmethod
+    def _interval_fact_where_clause(
+        *,
+        start_time_ns: Optional[int],
+        end_time_ns: Optional[int],
+        start_sample_index: Optional[int],
+        end_sample_index: Optional[int],
+    ) -> tuple[str, tuple[object, ...]]:
+        clauses = []
+        params: list[object] = []
+        if start_time_ns is not None:
+            clauses.append("updated_timestamp_ns >= %s")
+            params.append(start_time_ns)
+        if end_time_ns is not None:
+            clauses.append("created_timestamp_ns <= %s")
+            params.append(end_time_ns)
+        if start_sample_index is not None:
+            clauses.append("interval_end_sample_index_exclusive > %s")
+            params.append(start_sample_index)
+        if end_sample_index is not None:
+            clauses.append("interval_start_sample_index <= %s")
             params.append(end_sample_index)
         return " and ".join(clauses), tuple(params)
 
@@ -1392,6 +1765,32 @@ class PostgresMonitorBackend:
             scale=float(row[12]),
             midpoint=float(row[13]),
             epsilon=float(row[14]),
+        )
+
+    @staticmethod
+    def _opiec_interval_from_row(row: Sequence[object]) -> PersistedOpiecInterval:
+        arguments = row[6]
+        if isinstance(arguments, str):
+            parsed_arguments = json.loads(arguments)
+        else:
+            parsed_arguments = list(arguments)
+        return PersistedOpiecInterval(
+            run_id=str(row[0]),
+            source_kind=str(row[1]),
+            source_name=str(row[2]),
+            source_signal=str(row[3]),
+            series_id=str(row[4]),
+            fluent=str(row[5]),
+            arguments=tuple(str(argument) for argument in parsed_arguments),
+            value=str(row[7]),
+            interval_start_sample_index=int(row[8]),
+            interval_end_sample_index_exclusive=int(row[9]),
+            probability=float(row[10]),
+            is_open=bool(row[11]),
+            created_sample_index=int(row[12]),
+            created_timestamp_ns=int(row[13]),
+            updated_sample_index=int(row[14]),
+            updated_timestamp_ns=int(row[15]),
         )
 
     def _connect(self):
