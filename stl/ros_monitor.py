@@ -6,15 +6,15 @@ import jax.numpy as jnp
 from geometry_msgs.msg import PoseStamped
 from rclpy.node import Node
 
-from stl_monitor import (
+from .monitor import (
     DistanceMonitor,
     GroupBeliefSnapshot,
     MonitorResult,
     RuleBeliefSnapshot,
     STLDistanceMonitor,
 )
-from stl_persistence import AsyncMonitorPersistence, PersistedSample
-from stl_visualizer import STLRuntimeVisualizer
+from .persistence import AsyncMonitorPersistence, PersistedSample
+from .visualizer import STLRuntimeVisualizer
 
 DistanceMonitorFactory = Callable[..., DistanceMonitor]
 

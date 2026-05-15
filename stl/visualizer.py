@@ -8,7 +8,7 @@ from typing import Optional
 
 from graphviz import Digraph
 
-from stl_monitor import CompiledRule, MonitorResult, RuleEvaluation
+from .monitor import CompiledRule, MonitorResult, RuleEvaluation
 
 
 @dataclass(frozen=True)

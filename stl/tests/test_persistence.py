@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import unittest
 
-from stl_persistence import (
+from stl.persistence import (
     AsyncMonitorPersistence,
     EvaluationRunRecord,
     PersistedGroupBelief,

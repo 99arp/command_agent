@@ -1,30 +1,54 @@
 # AGENTS
 
-This repository is currently a small flat Python workspace, not a packaged library. The core runtime is split across five files:
+This repository is no longer a flat workspace. It is organized around two runtime packages:
 
-- `stl_monitor.py`: pure STL monitor logic, in-memory history, optional persistence hooks, and replay support.
-- `stl_persistence.py`: async persistence layer plus the Postgres backend and query helpers.
-- `event_extractor.py`: deterministic event extraction from samples and STL truth transitions.
-- `graphiti_adapter.py`: optional Graphiti integration for temporal knowledge-graph ingestion.
-- `ros_monitor.py`: ROS2 adapter that owns parameters, subscriptions, the sampling timer, and lifecycle.
+- `stl/`: the live STL monitor, persistence layer, ROS adapter, rules, schema, and visualization assets.
+- `opiec/`: the extracted oPIEC runtime, CLI, bundled Prob-EC assets, and application definitions.
 
-## Runtime Model
+There is also a root `main.py` shim that forwards to `stl.main.main()`.
+
+## Current Repository Layout
+
+### STL package
+
+- `stl/monitor.py`: pure STL monitor logic, in-memory history, replay support, and rule loading.
+- `stl/persistence.py`: async persistence layer plus the Postgres backend and query helpers.
+- `stl/ros_monitor.py`: ROS2 adapter that owns parameters, subscriptions, sampling, and logging.
+- `stl/visualizer.py`: Graphviz-based live visualization renderer.
+- `stl/formula.py`: STL formula implementation used by the monitor.
+- `stl/utils.py`: compatibility placeholder for the vendored formula module's relative import. Do not remove casually.
+- `stl/stl_rules.yaml`: declarative rule definitions loaded by the monitor.
+- `stl/sql/stl_monitor_postgres.sql`: Postgres schema for persisted samples and evaluations.
+- `stl/stl_viz/`: generated visualization artifacts.
+- `stl/tests/test_persistence.py`: focused tests for the async persistence layer.
+
+### oPIEC package
+
+- `opiec/cli.py`: modern argparse-based CLI.
+- `opiec/core.py`: batch and online oPIEC interval logic.
+- `opiec/support.py`: support-set maintenance strategies and resolver selection.
+- `opiec/credibility.py`: overlap resolution by interval credibility.
+- `opiec/io.py`: Prob-EC-compatible line parsing, series loading, splitting, and file output.
+- `opiec/prob_ec/`: bundled Prob-EC Prolog runtime.
+- `opiec/applications/`: bundled CAVIAR, maritime, and toy application assets.
+- `opiec/tests/test_runtime.py`: focused tests for the extracted runtime.
+
+## STL Runtime Model
 
 At a high level:
 
-1. `ros_monitor.STLCGDistanceMonitor` subscribes to three pose topics.
+1. `stl.ros_monitor.STLCGDistanceMonitor` subscribes to three pose topics.
 2. A timer calls `sample_and_monitor()` at `sample_rate_hz`.
-3. `STLDistanceMonitor.add_sample()` appends the latest `origin`, `drone1`, and `drone2` pose vectors into a rolling trace buffer.
+3. `stl.monitor.STLDistanceMonitor.add_sample()` appends the latest `origin`, `drone1`, and `drone2` pose vectors into a rolling trace buffer.
 4. Once `window_steps` samples are available, the monitor evaluates all compiled STL rules and grouped formulas.
 5. Results are kept in bounded in-memory deques for fast local access.
-6. If persistence is enabled, raw samples and evaluations are also enqueued to the async Postgres writer.
-7. If Graphiti sync is enabled, deterministic movement and rule-transition events are also enqueued to the async knowledge-graph writer.
+6. If persistence is enabled, raw samples and evaluations are enqueued to the async Postgres writer.
 
 The hot path is the ROS timer callback. Do not add synchronous database I/O, heavy filesystem work, or long blocking operations there.
 
 ## STL Monitor
 
-`stl_monitor.py` owns the domain model:
+`stl/monitor.py` owns the STL domain model:
 
 - `RuleEvaluation` and `GroupEvaluation`: live evaluation results for the current window.
 - `RuleBeliefSnapshot` and `GroupBeliefSnapshot`: stored history view.
@@ -33,54 +57,22 @@ The hot path is the ROS timer callback. Do not add synchronous database I/O, hea
 
 Important behavior:
 
-- Rules are loaded from `stl_rules.yaml`.
+- Rules are loaded from `stl/stl_rules.yaml`.
 - `sample_index` is the discrete timestep counter.
 - `timestamp_ns` is the external wall-clock or ROS timestamp used for time-based queries.
 - The in-memory history is bounded by `history_limit`.
 - The rolling trace buffer is bounded by `window_steps`.
 
-The monitor now supports both query styles:
+The monitor supports both query styles:
 
 - Time-based: `get_belief_at(...)`, `get_belief_series(...)`
 - Step-based: `get_belief_at_step(...)`, `get_belief_series_by_step(...)`
 
 If persistence is enabled, those queries flush pending async writes first and then read from the backend.
 
-## Event Layer
-
-`event_extractor.py` sits between the raw monitor output and the knowledge-graph layer.
-
-It is intentionally deterministic. It does not ask an LLM to decide whether a drone moved or whether a rule changed truth state.
-
-Current event types:
-
-- `position_change`
-- `movement_started`
-- `movement_stopped`
-- `rule_ok_now_became_true`
-- `rule_ok_now_became_false`
-- `rule_ok_window_became_true`
-- `rule_ok_window_became_false`
-- `group_ok_now_became_true`
-- `group_ok_now_became_false`
-- `group_ok_window_became_true`
-- `group_ok_window_became_false`
-
-Design rules:
-
-- Raw samples stay in Postgres.
-- Derived events are compact summaries over those samples.
-- Graphiti should ingest event episodes, not one episode per raw sample.
-
-The event extractor currently uses configurable movement heuristics:
-
-- `position_change_epsilon_m`
-- `motion_start_speed_mps`
-- `motion_stop_speed_mps`
-
 ## Persistence Model
 
-`stl_persistence.py` separates raw samples from evaluation runs.
+`stl/persistence.py` separates raw samples from evaluation runs.
 
 The key idea is:
 
@@ -106,7 +98,7 @@ Do not bypass the async layer from live ROS code.
 
 ## Postgres Schema
 
-The schema lives in `sql/stl_monitor_postgres.sql`.
+The schema lives in `stl/sql/stl_monitor_postgres.sql`.
 
 Main tables:
 
@@ -143,64 +135,23 @@ Expected pattern:
 2. Keep the live node simple and append-only.
 3. Replay later with a new `run_id` when rules change.
 
-If you also want to rebuild the knowledge graph from stored data, use the replay path rather than trying to reconstruct Graphiti state from ad hoc SQL queries. The replay monitor emits the same derived event stream as the live monitor.
-
-## Graphiti Layer
-
-`graphiti_adapter.py` is an optional sidecar integration. It does not replace Postgres.
-
-Responsibilities:
-
-- register a monitor run and its ruleset as a Graphiti episode
-- ingest deterministic STL/movement events as Graphiti JSON episodes
-- provide a backfill helper that replays a stored sample stream into Graphiti
-
-Current ontology scaffold:
-
-- Entity types: `Drone`, `Rule`, `RuleGroup`, `MonitorRun`, `PositionChange`, `MotionState`, `RuleTransition`, `GroupTransition`
-- Edge types: `PositionObservation`, `StateTransitionEdge`, `ConfiguresRule`
-
-Operational rules:
-
-- Keep Graphiti optional. The monitor must still run without `graphiti-core`.
-- Do not block the ROS timer callback on Graphiti ingestion.
-- Do not treat Graphiti as the authoritative numeric store.
-- Use Graphiti for semantic and temporal event retrieval, not raw telemetry storage.
-
 ## ROS Parameters
 
-`ros_monitor.py` adds the following persistence-related parameters:
+`stl/ros_monitor.py` currently adds the following persistence-related parameters:
 
+- `threshold_m`
+- `window_sec`
+- `sample_rate_hz`
 - `persist_to_postgres`
 - `postgres_dsn`
 - `postgres_batch_size`
 - `postgres_flush_interval_sec`
-
-It also adds the following Graphiti/event parameters:
-
-- `sync_to_graphiti`
-- `graphiti_uri`
-- `graphiti_user`
-- `graphiti_password`
-- `graphiti_group_id`
-- `graphiti_build_indices`
-- `graphiti_batch_size`
-- `graphiti_flush_interval_sec`
-- `position_change_epsilon_m`
-- `motion_start_speed_mps`
-- `motion_stop_speed_mps`
 
 When Postgres is enabled:
 
 - the schema is created automatically by the backend
 - the node logs `stream_id` and `run_id` on startup
 - the timer callback still only enqueues writes
-
-When Graphiti sync is enabled:
-
-- the node still does not perform synchronous graph writes in the timer callback
-- the Graphiti writer runs as a background worker
-- ruleset registration and derived event ingestion happen out of band
 
 ## Query Semantics
 
@@ -211,26 +162,46 @@ There are two query axes and they are not interchangeable:
 
 Keep storing both. Do not collapse the model down to only one of them.
 
+## OPIEC Runtime Notes
+
+The `opiec/` package is a modernized extraction of the legacy oPIEC codebase:
+
+- It uses `argparse`, `pathlib`, and pure-Python preprocessing instead of Click, `pkg_resources`, and shell glue.
+- The old command surface is preserved as `run-probec`, `run-opiec`, and `run-pipeline`.
+- Runtime assets live under `opiec/applications/` and `opiec/prob_ec/`.
+- Outputs are written under `opiec/results/` when the CLI runs.
+
+Keep the clean boundary in mind:
+
+- STL produces rule and group beliefs over timesteps.
+- oPIEC consumes probabilistic fluent series in the `Pr::holdsAt(..., T)` shape or equivalent in-memory series.
+- If you couple STL to oPIEC, do it at the probabilistic fluent-series boundary rather than routing STL through Prob-EC.
+
 ## Modification Rules
 
 If you change this code, preserve these invariants:
 
 - Live ROS sampling must remain non-blocking with respect to database writes.
-- Live ROS sampling must remain non-blocking with respect to knowledge-graph writes.
 - Raw samples and evaluation results must remain separate.
-- Raw samples and derived events must remain separate.
 - A ruleset change should produce a new `run_id`, not mutate old rows.
 - `stream_id` must remain stable across replay runs for the same raw sample stream.
 - Query helpers must continue to support both timestep and timestamp access.
-- Deterministic event extraction must remain reproducible between live runs and replay runs.
+- The `stl/` and `opiec/` package layouts should remain internally coherent; prefer package-relative imports inside each package.
 
 ## Local Verification
 
-Current low-cost checks:
+Current low-cost STL checks:
 
 ```bash
-python3 -m py_compile event_extractor.py graphiti_adapter.py stl_persistence.py stl_monitor.py ros_monitor.py tests/test_event_extractor.py tests/test_graphiti_adapter.py tests/test_stl_persistence.py
-.venv/bin/python -m unittest -v tests.test_event_extractor tests.test_graphiti_adapter tests.test_stl_persistence
+python3 -m py_compile main.py stl/__init__.py stl/__main__.py stl/main.py stl/formula.py stl/monitor.py stl/persistence.py stl/ros_monitor.py stl/utils.py stl/visualizer.py stl/tests/__init__.py stl/tests/test_persistence.py
+python3 -m unittest -v stl.tests.test_persistence
+```
+
+Current low-cost oPIEC checks:
+
+```bash
+python3 -m py_compile opiec/__init__.py opiec/__main__.py opiec/cli.py opiec/core.py opiec/credibility.py opiec/io.py opiec/support.py opiec/tests/__init__.py opiec/tests/test_runtime.py
+python3 -m unittest -v opiec.tests.test_runtime
 ```
 
 Optional dependency for Postgres:
@@ -240,11 +211,3 @@ pip install -r requirements-postgres.txt
 ```
 
 `psycopg` is intentionally optional so the code can still run without Postgres installed.
-
-Optional dependency for Graphiti:
-
-```bash
-pip install -r requirements-graphiti.txt
-```
-
-Graphiti also needs its own runtime dependencies and graph backend configuration, typically Neo4j plus the LLM/embedder credentials required by `graphiti-core`.

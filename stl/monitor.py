@@ -11,8 +11,8 @@ from typing import Callable, Deque, Optional, Protocol
 import uuid
 
 import jax.numpy as jnp
-from stljax.formula import Always, Predicate
-from stl_persistence import (
+from .formula import Always, Predicate
+from .persistence import (
     EvaluationRunRecord,
     MonitorPersistence,
     PersistedGroupBelief,

@@ -3,11 +3,11 @@ digraph stl_runtime {
 	node [color="#334155" fillcolor="#f8fafc" fontname=Helvetica fontsize=11 margin="0.16,0.10" shape=box style="rounded,filled"]
 	edge [arrowsize=0.7 color="#64748b" penwidth=1.3]
 	fontname="Helvetica-Bold" fontsize=18 label="STL Live Graph
-sample #339
-updated 2026-05-15 09:34:48" labelloc=t
+sample #9096
+updated 2026-05-15 09:49:24" labelloc=t
 	group_distance [label="DISTANCE
 rules=3
-rho_window=-90.46
+rho_window=-90.67
 ok_now=False
 ok_window=False" fillcolor="#fca5a5"]
 	group_height [label="HEIGHT
@@ -23,13 +23,13 @@ drone1" fillcolor="#dbeafe"]
 drone2" fillcolor="#dbeafe"]
 	metric_origin_to_drone1 [label="distance
 origin <-> drone1
-value=46.69 m" fillcolor="#fecaca"]
+value=46.63 m" fillcolor="#fecaca"]
 	predicate_origin_to_drone1 [label="> 100.00
-rho_now=-53.31
+rho_now=-53.37
 ok_now=False" fillcolor="#fca5a5"]
 	temporal_origin_to_drone1 [label="origin -> drone1
 always[0,49]
-rho_window=-53.32
+rho_window=-53.38
 ok_window=False" fillcolor="#fca5a5"]
 	entity_origin -> metric_origin_to_drone1
 	entity_drone1 -> metric_origin_to_drone1
@@ -38,13 +38,13 @@ ok_window=False" fillcolor="#fca5a5"]
 	temporal_origin_to_drone1 -> group_distance
 	metric_origin_to_drone2 [label="distance
 origin <-> drone2
-value=9.54 m" fillcolor="#fecaca"]
+value=9.35 m" fillcolor="#fecaca"]
 	predicate_origin_to_drone2 [label="> 100.00
-rho_now=-90.46
+rho_now=-90.65
 ok_now=False" fillcolor="#fca5a5"]
 	temporal_origin_to_drone2 [label="origin -> drone2
 always[0,49]
-rho_window=-90.46
+rho_window=-90.67
 ok_window=False" fillcolor="#fca5a5"]
 	entity_origin -> metric_origin_to_drone2
 	entity_drone2 -> metric_origin_to_drone2
@@ -53,13 +53,13 @@ ok_window=False" fillcolor="#fca5a5"]
 	temporal_origin_to_drone2 -> group_distance
 	metric_drone1_to_drone2 [label="distance
 drone1 <-> drone2
-value=40.53 m" fillcolor="#fecaca"]
+value=40.57 m" fillcolor="#fecaca"]
 	predicate_drone1_to_drone2 [label="> 100.00
-rho_now=-59.47
+rho_now=-59.43
 ok_now=False" fillcolor="#fca5a5"]
 	temporal_drone1_to_drone2 [label="drone1 -> drone2
 always[0,49]
-rho_window=-59.50
+rho_window=-59.46
 ok_window=False" fillcolor="#fca5a5"]
 	entity_drone1 -> metric_drone1_to_drone2
 	entity_drone2 -> metric_drone1_to_drone2
