@@ -1,0 +1,32 @@
+% Focused interval query for sample steps where the height rules are true now.
+% This prints [start_step, end_step_exclusive) intervals to stdout.
+
+height_constraints_satisfied_at(?Run, ?Step) :-
+    stl_rule_evaluation(?Run, ?Step, ?Ts, "drone1_height_min", ?Label1, ?Threshold1, ?Op1, ?Temporal1, ?Start1, ?End1, ?Value1, ?InstantRho1, ?WindowRho1, true, ?OkWindow1),
+    stl_rule_evaluation(?Run, ?Step, ?Ts, "drone1_height_max", ?Label2, ?Threshold2, ?Op2, ?Temporal2, ?Start2, ?End2, ?Value2, ?InstantRho2, ?WindowRho2, true, ?OkWindow2),
+    stl_rule_evaluation(?Run, ?Step, ?Ts, "drone1_height_max_50", ?Label3, ?Threshold3, ?Op3, ?Temporal3, ?Start3, ?End3, ?Value3, ?InstantRho3, ?WindowRho3, true, ?OkWindow3),
+    stl_rule_evaluation(?Run, ?Step, ?Ts, "drone2_height_min", ?Label4, ?Threshold4, ?Op4, ?Temporal4, ?Start4, ?End4, ?Value4, ?InstantRho4, ?WindowRho4, true, ?OkWindow4),
+    stl_rule_evaluation(?Run, ?Step, ?Ts, "drone2_height_max", ?Label5, ?Threshold5, ?Op5, ?Temporal5, ?Start5, ?End5, ?Value5, ?InstantRho5, ?WindowRho5, true, ?OkWindow5),
+    stl_rule_evaluation(?Run, ?Step, ?Ts, "drone2_height_max_50", ?Label6, ?Threshold6, ?Op6, ?Temporal6, ?Start6, ?End6, ?Value6, ?InstantRho6, ?WindowRho6, true, ?OkWindow6).
+
+height_constraints_interval_start(?Run, ?StartStep) :-
+    height_constraints_satisfied_at(?Run, ?StartStep),
+    ?PreviousStep = ?StartStep - 1,
+    ~height_constraints_satisfied_at(?Run, ?PreviousStep).
+
+height_constraints_interval_reach(?Run, ?StartStep, ?Step) :-
+    height_constraints_interval_start(?Run, ?StartStep),
+    ?Step = ?StartStep.
+
+height_constraints_interval_reach(?Run, ?StartStep, ?NextStep) :-
+    height_constraints_interval_reach(?Run, ?StartStep, ?Step),
+    ?NextStep = ?Step + 1,
+    height_constraints_satisfied_at(?Run, ?NextStep).
+
+height_constraints_satisfied_interval(?Run, ?StartStep, ?EndStepExclusive, ?LengthSteps) :-
+    height_constraints_interval_reach(?Run, ?StartStep, ?Step),
+    ?EndStepExclusive = ?Step + 1,
+    ?LengthSteps = ?EndStepExclusive - ?StartStep,
+    ~height_constraints_satisfied_at(?Run, ?EndStepExclusive).
+
+@export height_constraints_satisfied_interval :- csv{resource="", format=(string, int, int, int)} .

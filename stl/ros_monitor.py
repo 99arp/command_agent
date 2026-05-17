@@ -7,6 +7,7 @@ from typing import Callable, Optional
 
 import jax.numpy as jnp
 from geometry_msgs.msg import PoseStamped
+from nemo import NemoWorkspaceExporter
 from opiec.stl_bridge import ProbabilisticPoint
 from rclpy.node import Node
 from std_srvs.srv import Trigger
@@ -57,6 +58,15 @@ class STLCGDistanceMonitor(Node):
         self.declare_parameter("postgres_dsn", "")
         self.declare_parameter("postgres_batch_size", 256)
         self.declare_parameter("postgres_flush_interval_sec", 0.1)
+        self.declare_parameter("stream_id", "")
+        self.declare_parameter("monitor_run_id", "run1")
+        self.declare_parameter("export_to_nemo", False)
+        self.declare_parameter(
+            "nemo_output_root",
+            str(Path(__file__).resolve().parents[1] / "nemo" / "outputs"),
+        )
+        self.declare_parameter("nemo_package_name", "drone_rules")
+        self.declare_parameter("nemo_export_interval_sec", 0.25)
         self.declare_parameter("bridge_to_opiec", False)
         self.declare_parameter("opiec_threshold", 0.5)
         self.declare_parameter("opiec_batch_size", 1)
@@ -84,6 +94,16 @@ class STLCGDistanceMonitor(Node):
         self.postgres_flush_interval_sec = float(
             self.get_parameter("postgres_flush_interval_sec").value
         )
+        self.configured_stream_id = str(self.get_parameter("stream_id").value).strip()
+        self.configured_run_id = str(
+            self.get_parameter("monitor_run_id").value
+        ).strip()
+        self.export_to_nemo = bool(self.get_parameter("export_to_nemo").value)
+        self.nemo_output_root = Path(str(self.get_parameter("nemo_output_root").value))
+        self.nemo_package_name = str(self.get_parameter("nemo_package_name").value)
+        self.nemo_export_interval_sec = float(
+            self.get_parameter("nemo_export_interval_sec").value
+        )
         self.bridge_to_opiec = bool(self.get_parameter("bridge_to_opiec").value)
         self.opiec_threshold = float(self.get_parameter("opiec_threshold").value)
         self.opiec_batch_size = int(self.get_parameter("opiec_batch_size").value)
@@ -108,6 +128,12 @@ class STLCGDistanceMonitor(Node):
             raise ValueError("sample_rate_hz must be greater than 0.0")
         if self.persist_to_postgres and not self.postgres_dsn:
             raise ValueError("postgres_dsn must be set when persist_to_postgres is true")
+        if self.export_to_nemo and not self.persist_to_postgres:
+            raise ValueError("persist_to_postgres must be true when export_to_nemo is true")
+        if not self.nemo_package_name.strip():
+            raise ValueError("nemo_package_name must be a non-empty string")
+        if self.nemo_export_interval_sec <= 0.0:
+            raise ValueError("nemo_export_interval_sec must be greater than 0.0")
 
         self.sample_period_sec = 1.0 / self.sample_rate_hz
         self.window_steps = max(2, int(self.window_sec * self.sample_rate_hz))
@@ -128,14 +154,36 @@ class STLCGDistanceMonitor(Node):
             if self.persist_to_postgres
             else None
         )
+        monitor_kwargs = {}
+        if self.configured_stream_id:
+            monitor_kwargs["stream_id"] = self.configured_stream_id
+        if self.configured_run_id:
+            monitor_kwargs["run_id"] = self.configured_run_id
         if self.persistence is None:
-            self.monitor = monitor_factory(self.threshold_m, self.window_steps)
+            self.monitor = monitor_factory(
+                self.threshold_m,
+                self.window_steps,
+                **monitor_kwargs,
+            )
         else:
             self.monitor = monitor_factory(
                 self.threshold_m,
                 self.window_steps,
                 persistence=self.persistence,
+                **monitor_kwargs,
             )
+        self.nemo_exporter = (
+            NemoWorkspaceExporter(
+                fact_source=self.persistence,
+                output_root=self.nemo_output_root,
+                package_name=self.nemo_package_name,
+                stream_id=self.monitor.stream_id,
+                run_id=self.monitor.run_id,
+                export_interval_sec=self.nemo_export_interval_sec,
+            )
+            if self.export_to_nemo and self.persistence is not None
+            else None
+        )
         declaration_specs = build_declaration_specs(
             compiled_rules=self.monitor.compiled_rules,
             grouped_rules=self.monitor.grouped_rules,
@@ -229,6 +277,19 @@ class STLCGDistanceMonitor(Node):
                 f"batch_size={self.postgres_batch_size} "
                 f"flush_interval_sec={self.postgres_flush_interval_sec}"
             )
+        if self.nemo_exporter is not None:
+            self.get_logger().info(
+                f"nemo_package_dir={self.nemo_exporter.layout.package_dir}"
+            )
+            self.get_logger().info(
+                f"nemo_generated_facts_path={self.nemo_exporter.layout.generated_facts_path}"
+            )
+            self.get_logger().info(
+                f"nemo_rules_path={self.nemo_exporter.layout.rules_path}"
+            )
+            self.get_logger().info(
+                f"nemo_program_path={self.nemo_exporter.layout.program_path}"
+            )
         if self.opiec_integration is not None:
             self.get_logger().info(
                 "opiec_bridge=true "
@@ -310,6 +371,8 @@ class STLCGDistanceMonitor(Node):
             drone2,
             sample_time_ns=sample_time_ns,
         )
+        if self.nemo_exporter is not None:
+            self.nemo_exporter.request_export()
         bridge_update = None
         opiec_credible_intervals = {}
         opiec_status_message = self._current_opiec_status_message()
@@ -885,6 +948,9 @@ class STLCGDistanceMonitor(Node):
 
     def destroy_node(self):
         self.monitor.close()
+        if self.nemo_exporter is not None:
+            self.nemo_exporter.request_export()
+            self.nemo_exporter.close()
         if self.persistence is not None:
             self.persistence.close()
         return super().destroy_node()

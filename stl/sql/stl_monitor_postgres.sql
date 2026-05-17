@@ -104,6 +104,19 @@ create table if not exists opiec_interval_facts (
     primary key (run_id, series_id, interval_start_sample_index)
 );
 
+create table if not exists nemo_facts (
+    fact_id text primary key,
+    source_table text not null,
+    predicate text not null,
+    arguments jsonb not null default '[]'::jsonb,
+    fact_text text not null,
+    stream_id text references sample_streams (stream_id),
+    run_id text references evaluation_runs (run_id),
+    sample_index bigint,
+    timestamp_ns bigint,
+    sort_group integer not null default 0
+);
+
 create index if not exists idx_monitor_samples_stream_timestamp
     on monitor_samples (stream_id, timestamp_ns desc);
 
@@ -133,3 +146,9 @@ create index if not exists idx_opiec_interval_facts_run_source_start
 
 create index if not exists idx_opiec_interval_facts_run_series_open
     on opiec_interval_facts (run_id, series_id, is_open);
+
+create index if not exists idx_nemo_facts_run_sample
+    on nemo_facts (run_id, sample_index asc, sort_group asc);
+
+create index if not exists idx_nemo_facts_stream_sample
+    on nemo_facts (stream_id, sample_index asc, sort_group asc);

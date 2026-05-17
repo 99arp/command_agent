@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 from dataclasses import dataclass, field
 import json
 from pathlib import Path
@@ -7,6 +8,8 @@ from queue import Empty, Queue
 import threading
 import time
 from typing import Any, Iterable, Iterator, Optional, Protocol, Sequence
+
+from nemo import NemoFactRecord, NemoScalar
 
 try:
     import psycopg
@@ -121,6 +124,362 @@ class DeletedOpiecInterval:
     run_id: str
     series_id: str
     interval_start_sample_index: int
+
+
+def _as_nemo_scalar(value: object) -> NemoScalar:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float):
+        return value
+    if isinstance(value, str):
+        return value
+    if value is None:
+        return "null"
+    return json.dumps(value, sort_keys=True)
+
+
+def _iter_metadata_entries(
+    metadata: object,
+    *,
+    prefix: str = "",
+) -> Iterator[tuple[str, NemoScalar]]:
+    if isinstance(metadata, dict):
+        if not metadata and prefix:
+            yield prefix, "{}"
+            return
+        for key in sorted(metadata):
+            child_prefix = f"{prefix}.{key}" if prefix else str(key)
+            yield from _iter_metadata_entries(metadata[key], prefix=child_prefix)
+        return
+    if isinstance(metadata, (list, tuple)):
+        if not metadata and prefix:
+            yield prefix, "[]"
+            return
+        for index, item in enumerate(metadata):
+            child_prefix = f"{prefix}[{index}]" if prefix else f"[{index}]"
+            yield from _iter_metadata_entries(item, prefix=child_prefix)
+        return
+    if prefix:
+        yield prefix, _as_nemo_scalar(metadata)
+
+
+def _nemo_fact(
+    *,
+    fact_id: str,
+    source_table: str,
+    predicate: str,
+    arguments: Sequence[NemoScalar],
+    stream_id: str | None = None,
+    run_id: str | None = None,
+    sample_index: int | None = None,
+    timestamp_ns: int | None = None,
+    sort_group: int,
+) -> NemoFactRecord:
+    return NemoFactRecord(
+        fact_id=fact_id,
+        source_table=source_table,
+        predicate=predicate,
+        arguments=tuple(arguments),
+        stream_id=stream_id,
+        run_id=run_id,
+        sample_index=sample_index,
+        timestamp_ns=timestamp_ns,
+        sort_group=sort_group,
+    )
+
+
+def _stream_nemo_facts(stream: SampleStreamRecord) -> tuple[NemoFactRecord, ...]:
+    facts = [
+        _nemo_fact(
+            fact_id=f"sample-stream:{stream.stream_id}",
+            source_table="sample_streams",
+            predicate="sample_stream",
+            arguments=(stream.stream_id,),
+            stream_id=stream.stream_id,
+            sort_group=0,
+        )
+    ]
+    for key_path, value in _iter_metadata_entries(stream.metadata):
+        facts.append(
+            _nemo_fact(
+                fact_id=f"sample-stream-meta:{stream.stream_id}:{key_path}",
+                source_table="sample_streams",
+                predicate="sample_stream_metadata",
+                arguments=(stream.stream_id, key_path, value),
+                stream_id=stream.stream_id,
+                sort_group=1,
+            )
+        )
+    return tuple(facts)
+
+
+def _run_nemo_facts(run: EvaluationRunRecord) -> tuple[NemoFactRecord, ...]:
+    rules_path = run.rules_path if run.rules_path is not None else ""
+    ruleset_yaml_base64 = base64.b64encode(
+        run.ruleset_yaml.encode("utf-8")
+    ).decode("ascii")
+    facts = [
+        _nemo_fact(
+            fact_id=f"evaluation-run:{run.run_id}",
+            source_table="evaluation_runs",
+            predicate="evaluation_run",
+            arguments=(
+                run.run_id,
+                run.stream_id,
+                run.threshold_m,
+                run.window_steps,
+                run.history_limit,
+                rules_path,
+                run.ruleset_hash,
+            ),
+            stream_id=run.stream_id,
+            run_id=run.run_id,
+            sort_group=10,
+        ),
+        _nemo_fact(
+            fact_id=f"evaluation-run-ruleset-base64:{run.run_id}",
+            source_table="evaluation_runs",
+            predicate="evaluation_run_ruleset_yaml_base64",
+            arguments=(run.run_id, ruleset_yaml_base64),
+            stream_id=run.stream_id,
+            run_id=run.run_id,
+            sort_group=11,
+        ),
+    ]
+    if run.source_run_id is not None:
+        facts.append(
+            _nemo_fact(
+                fact_id=f"evaluation-run-source:{run.run_id}",
+                source_table="evaluation_runs",
+                predicate="evaluation_run_source_run",
+                arguments=(run.run_id, run.source_run_id),
+                stream_id=run.stream_id,
+                run_id=run.run_id,
+                sort_group=12,
+            )
+        )
+    for key_path, value in _iter_metadata_entries(run.metadata):
+        facts.append(
+            _nemo_fact(
+                fact_id=f"evaluation-run-meta:{run.run_id}:{key_path}",
+                source_table="evaluation_runs",
+                predicate="evaluation_run_metadata",
+                arguments=(run.run_id, key_path, value),
+                stream_id=run.stream_id,
+                run_id=run.run_id,
+                sort_group=13,
+            )
+        )
+    return tuple(facts)
+
+
+def _sample_nemo_facts(sample: PersistedSample) -> tuple[NemoFactRecord, ...]:
+    facts = [
+        _nemo_fact(
+            fact_id=f"monitor-sample:{sample.stream_id}:{sample.sample_index}",
+            source_table="monitor_samples",
+            predicate="monitor_sample",
+            arguments=(sample.stream_id, sample.sample_index, sample.timestamp_ns),
+            stream_id=sample.stream_id,
+            sample_index=sample.sample_index,
+            timestamp_ns=sample.timestamp_ns,
+            sort_group=20,
+        )
+    ]
+    for entity_name, position in (
+        ("origin", sample.origin),
+        ("drone1", sample.drone1),
+        ("drone2", sample.drone2),
+    ):
+        facts.append(
+            _nemo_fact(
+                fact_id=f"monitor-sample-position:{sample.stream_id}:{sample.sample_index}:{entity_name}",
+                source_table="monitor_samples",
+                predicate="monitor_sample_position",
+                arguments=(
+                    sample.stream_id,
+                    sample.sample_index,
+                    sample.timestamp_ns,
+                    entity_name,
+                    position[0],
+                    position[1],
+                    position[2],
+                ),
+                stream_id=sample.stream_id,
+                sample_index=sample.sample_index,
+                timestamp_ns=sample.timestamp_ns,
+                sort_group=21,
+            )
+        )
+    return tuple(facts)
+
+
+def _rule_belief_nemo_facts(belief: PersistedRuleBelief) -> tuple[NemoFactRecord, ...]:
+    return (
+        _nemo_fact(
+            fact_id=f"stl-rule-evaluation:{belief.run_id}:{belief.sample_index}:{belief.name}",
+            source_table="rule_evaluations",
+            predicate="stl_rule_evaluation",
+            arguments=(
+                belief.run_id,
+                belief.sample_index,
+                belief.timestamp_ns,
+                belief.name,
+                belief.label,
+                belief.threshold,
+                belief.op,
+                belief.temporal_op,
+                belief.interval[0],
+                belief.interval[1],
+                belief.current_value,
+                belief.instant_robustness,
+                belief.window_robustness,
+                belief.ok_now,
+                belief.ok_window,
+            ),
+            run_id=belief.run_id,
+            sample_index=belief.sample_index,
+            timestamp_ns=belief.timestamp_ns,
+            sort_group=30,
+        ),
+    )
+
+
+def _group_belief_nemo_facts(belief: PersistedGroupBelief) -> tuple[NemoFactRecord, ...]:
+    return (
+        _nemo_fact(
+            fact_id=f"stl-group-evaluation:{belief.run_id}:{belief.sample_index}:{belief.name}",
+            source_table="group_evaluations",
+            predicate="stl_group_evaluation",
+            arguments=(
+                belief.run_id,
+                belief.sample_index,
+                belief.timestamp_ns,
+                belief.name,
+                belief.rule_count,
+                belief.window_robustness,
+                belief.ok_now,
+                belief.ok_window,
+            ),
+            run_id=belief.run_id,
+            sample_index=belief.sample_index,
+            timestamp_ns=belief.timestamp_ns,
+            sort_group=40,
+        ),
+    )
+
+
+def _opiec_point_nemo_facts(point: PersistedOpiecPoint) -> tuple[NemoFactRecord, ...]:
+    facts = [
+        _nemo_fact(
+            fact_id=f"opiec-bridge-point:{point.run_id}:{point.sample_index}:{point.series_id}",
+            source_table="opiec_bridge_points",
+            predicate="opiec_bridge_point",
+            arguments=(
+                point.run_id,
+                point.sample_index,
+                point.timestamp_ns,
+                point.source_kind,
+                point.source_name,
+                point.source_signal,
+                point.series_id,
+                point.fluent,
+                point.value,
+                point.robustness,
+                point.probability,
+                point.scale,
+                point.midpoint,
+                point.epsilon,
+            ),
+            run_id=point.run_id,
+            sample_index=point.sample_index,
+            timestamp_ns=point.timestamp_ns,
+            sort_group=50,
+        )
+    ]
+    for arg_index, argument in enumerate(point.arguments):
+        facts.append(
+            _nemo_fact(
+                fact_id=f"opiec-bridge-point-arg:{point.run_id}:{point.sample_index}:{point.series_id}:{arg_index}",
+                source_table="opiec_bridge_points",
+                predicate="opiec_bridge_point_argument",
+                arguments=(
+                    point.run_id,
+                    point.sample_index,
+                    point.series_id,
+                    arg_index,
+                    argument,
+                ),
+                run_id=point.run_id,
+                sample_index=point.sample_index,
+                timestamp_ns=point.timestamp_ns,
+                sort_group=51,
+            )
+        )
+    return tuple(facts)
+
+
+def _opiec_interval_nemo_facts(interval: PersistedOpiecInterval) -> tuple[NemoFactRecord, ...]:
+    facts = [
+        _nemo_fact(
+            fact_id=f"opiec-interval-fact:{interval.run_id}:{interval.series_id}:{interval.interval_start_sample_index}",
+            source_table="opiec_interval_facts",
+            predicate="opiec_interval_fact",
+            arguments=(
+                interval.run_id,
+                interval.source_kind,
+                interval.source_name,
+                interval.source_signal,
+                interval.series_id,
+                interval.fluent,
+                interval.value,
+                interval.interval_start_sample_index,
+                interval.interval_end_sample_index_exclusive,
+                interval.probability,
+                interval.is_open,
+                interval.created_sample_index,
+                interval.created_timestamp_ns,
+                interval.updated_sample_index,
+                interval.updated_timestamp_ns,
+            ),
+            run_id=interval.run_id,
+            sample_index=interval.updated_sample_index,
+            timestamp_ns=interval.updated_timestamp_ns,
+            sort_group=60,
+        )
+    ]
+    for arg_index, argument in enumerate(interval.arguments):
+        facts.append(
+            _nemo_fact(
+                fact_id=f"opiec-interval-arg:{interval.run_id}:{interval.series_id}:{interval.interval_start_sample_index}:{arg_index}",
+                source_table="opiec_interval_facts",
+                predicate="opiec_interval_argument",
+                arguments=(
+                    interval.run_id,
+                    interval.series_id,
+                    interval.interval_start_sample_index,
+                    arg_index,
+                    argument,
+                ),
+                run_id=interval.run_id,
+                sample_index=interval.updated_sample_index,
+                timestamp_ns=interval.updated_timestamp_ns,
+                sort_group=61,
+            )
+        )
+    return tuple(facts)
+
+
+def _deleted_interval_nemo_fact_ids(interval: DeletedOpiecInterval) -> tuple[str, ...]:
+    prefix = (
+        f"opiec-interval-arg:{interval.run_id}:{interval.series_id}:{interval.interval_start_sample_index}:"
+    )
+    return (
+        f"opiec-interval-fact:{interval.run_id}:{interval.series_id}:{interval.interval_start_sample_index}",
+        prefix,
+    )
 
 
 class MonitorPersistenceBackend(Protocol):
@@ -243,6 +602,14 @@ class MonitorPersistenceBackend(Protocol):
         end_sample_index: Optional[int] = None,
         batch_size: int = 1000,
     ) -> Iterable[PersistedSample]:
+        ...
+
+    def get_nemo_facts(
+        self,
+        *,
+        stream_id: str | None = None,
+        run_id: str | None = None,
+    ) -> tuple[NemoFactRecord, ...]:
         ...
 
 
@@ -380,6 +747,14 @@ class MonitorPersistence(Protocol):
         end_sample_index: Optional[int] = None,
         batch_size: int = 1000,
     ) -> Iterable[PersistedSample]:
+        ...
+
+    def get_nemo_facts(
+        self,
+        *,
+        stream_id: str | None = None,
+        run_id: str | None = None,
+    ) -> tuple[NemoFactRecord, ...]:
         ...
 
     def flush(self) -> None:
@@ -655,6 +1030,15 @@ class AsyncMonitorPersistence:
             batch_size=batch_size,
         )
 
+    def get_nemo_facts(
+        self,
+        *,
+        stream_id: str | None = None,
+        run_id: str | None = None,
+    ) -> tuple[NemoFactRecord, ...]:
+        self.flush()
+        return self.backend.get_nemo_facts(stream_id=stream_id, run_id=run_id)
+
     def flush(self) -> None:
         if self._closed:
             self._raise_if_failed()
@@ -846,6 +1230,7 @@ class PostgresMonitorBackend:
                     """,
                     (stream.stream_id, json.dumps(stream.metadata)),
                 )
+                self._upsert_nemo_facts(cursor, _stream_nemo_facts(stream))
             conn.commit()
 
     def upsert_run(self, run: EvaluationRunRecord) -> None:
@@ -889,6 +1274,14 @@ class PostgresMonitorBackend:
                         run.source_run_id,
                         json.dumps(run.metadata),
                     ),
+                )
+                self._upsert_nemo_facts(cursor, _run_nemo_facts(run))
+                cursor.execute(
+                    """
+                    delete from nemo_facts
+                    where fact_id = %s
+                    """,
+                    (f"evaluation-run-ruleset:{run.run_id}",),
                 )
             conn.commit()
 
@@ -1176,6 +1569,44 @@ class PostgresMonitorBackend:
                             for interval in deleted_opiec_intervals
                         ],
                     )
+                nemo_facts = [
+                    *(
+                        fact
+                        for sample in samples
+                        for fact in _sample_nemo_facts(sample)
+                    ),
+                    *(
+                        fact
+                        for belief in rule_beliefs
+                        for fact in _rule_belief_nemo_facts(belief)
+                    ),
+                    *(
+                        fact
+                        for belief in group_beliefs
+                        for fact in _group_belief_nemo_facts(belief)
+                    ),
+                    *(
+                        fact
+                        for point in opiec_points
+                        for fact in _opiec_point_nemo_facts(point)
+                    ),
+                    *(
+                        fact
+                        for interval in opiec_intervals
+                        for fact in _opiec_interval_nemo_facts(interval)
+                    ),
+                ]
+                if nemo_facts:
+                    self._upsert_nemo_facts(cursor, nemo_facts)
+                for interval in deleted_opiec_intervals:
+                    main_fact_id, arg_prefix = _deleted_interval_nemo_fact_ids(interval)
+                    cursor.execute(
+                        """
+                        delete from nemo_facts
+                        where fact_id = %s or fact_id like %s
+                        """,
+                        (main_fact_id, f"{arg_prefix}%"),
+                    )
             conn.commit()
 
     def get_latest_belief(
@@ -1450,6 +1881,93 @@ class PostgresMonitorBackend:
                     yield self._sample_from_row(row)
         finally:
             conn.close()
+
+    def get_nemo_facts(
+        self,
+        *,
+        stream_id: str | None = None,
+        run_id: str | None = None,
+    ) -> tuple[NemoFactRecord, ...]:
+        query = """
+            select
+                fact_id,
+                source_table,
+                predicate,
+                arguments,
+                stream_id,
+                run_id,
+                sample_index,
+                timestamp_ns,
+                sort_group
+            from nemo_facts
+        """
+        query_params: list[object] = []
+        clauses: list[str] = []
+        if stream_id is not None:
+            clauses.append("stream_id = %s")
+            query_params.append(stream_id)
+        if run_id is not None:
+            clauses.append("run_id = %s")
+            query_params.append(run_id)
+        if clauses:
+            query += " where " + " or ".join(clauses)
+        query += " order by coalesce(sample_index, -1) asc, sort_group asc, fact_id asc"
+
+        with self._connect() as conn:
+            with conn.cursor() as cursor:
+                cursor.execute(query, tuple(query_params))
+                rows = cursor.fetchall()
+        return tuple(self._nemo_fact_from_row(row) for row in rows)
+
+    @staticmethod
+    def _upsert_nemo_facts(
+        cursor,
+        facts: Sequence[NemoFactRecord],
+    ) -> None:
+        if not facts:
+            return
+        cursor.executemany(
+            """
+            insert into nemo_facts (
+                fact_id,
+                source_table,
+                predicate,
+                arguments,
+                fact_text,
+                stream_id,
+                run_id,
+                sample_index,
+                timestamp_ns,
+                sort_group
+            )
+            values (%s, %s, %s, %s::jsonb, %s, %s, %s, %s, %s, %s)
+            on conflict (fact_id) do update
+            set source_table = excluded.source_table,
+                predicate = excluded.predicate,
+                arguments = excluded.arguments,
+                fact_text = excluded.fact_text,
+                stream_id = excluded.stream_id,
+                run_id = excluded.run_id,
+                sample_index = excluded.sample_index,
+                timestamp_ns = excluded.timestamp_ns,
+                sort_group = excluded.sort_group
+            """,
+            [
+                (
+                    fact.fact_id,
+                    fact.source_table,
+                    fact.predicate,
+                    json.dumps(fact.arguments),
+                    fact.fact_text,
+                    fact.stream_id,
+                    fact.run_id,
+                    fact.sample_index,
+                    fact.timestamp_ns,
+                    fact.sort_group,
+                )
+                for fact in facts
+            ],
+        )
 
     def _fetch_rule_belief(
         self,
@@ -1791,6 +2309,25 @@ class PostgresMonitorBackend:
             created_timestamp_ns=int(row[13]),
             updated_sample_index=int(row[14]),
             updated_timestamp_ns=int(row[15]),
+        )
+
+    @staticmethod
+    def _nemo_fact_from_row(row: Sequence[object]) -> NemoFactRecord:
+        arguments = row[3]
+        if isinstance(arguments, str):
+            parsed_arguments = json.loads(arguments)
+        else:
+            parsed_arguments = list(arguments)
+        return NemoFactRecord(
+            fact_id=str(row[0]),
+            source_table=str(row[1]),
+            predicate=str(row[2]),
+            arguments=tuple(parsed_arguments),
+            stream_id=None if row[4] is None else str(row[4]),
+            run_id=None if row[5] is None else str(row[5]),
+            sample_index=None if row[6] is None else int(row[6]),
+            timestamp_ns=None if row[7] is None else int(row[7]),
+            sort_group=int(row[8]),
         )
 
     def _connect(self):
